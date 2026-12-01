@@ -331,10 +331,72 @@ function renderTodo() {
     ${S.stale ? '<div class="banner">つながらないため、前に読み込んだ内容を出しています。</div>' : ''}
     <div class="chips" style="margin-top:6px">${FILTERS.map(([k, l, fn]) => `<button class="chip${S.filter === k ? ' on' : ''}" data-filter="${k}">${l}<b>${op.filter(fn).length}</b></button>`).join('')}</div>
     <h2 class="sec">未対応 <span class="n">${list.length}</span></h2>
+    ${list.length ? `<button class="talkbtn" data-act="talk"><span class="ic">💬</span><span><b>1件ずつ聞いて消し込む</b><small>秘書が「済みましたか？」と順に聞きます(${list.length}件)</small></span><span class="go">›</span></button>` : ''}
     <div class="list">${list.map(cardHtml).join('') || emptyHtml(S.filter === 'all' ? '未対応はありません' : 'この種類の未対応はありません')}</div>
     ${done.length ? `<button class="toggle" data-act="showdone">${S.showDone ? '▾' : '▸'} 完了済み(最近の${done.length}件)</button>
       ${S.showDone ? `<div class="list">${done.map(cardHtml).join('')}</div>` : ''}` : ''}
     <div class="foot">完了・追加したものは、朝の「おはよう」で ToDo.md にそろえます</div>`;
+}
+
+// ---------- 対話で消し込む(2026-12-01) ----------
+// 今の絞り込みの未対応を1件ずつ大きく出し、秘書が聞く。「済んだ」で完了、「まだ」で次へ。
+const ASK = { 判断: '決めましたか？', 送信待ち: '送りましたか？', 確認: '確かめましたか？', 報告: '報告しましたか？' };
+function startTalk() {
+  const f = FILTERS.find(x => x[0] === S.filter) || FILTERS[0];
+  const ids = sortOpen(open().filter(f[2])).map(t => t.id);
+  if (!ids.length) return;
+  S.talk = { ids, i: 0, label: f[1], log: [] };
+  render(); scrollTo(0, 0);
+}
+function renderTalk() {
+  const T = S.talk;
+  const nDone = T.log.filter(x => x.a === 'done').length, nLater = T.log.filter(x => x.a === 'later').length;
+  const head = `<div class="talkhead"><button class="back" data-act="talkend">‹ やめる</button><span>${esc(T.label)}</span></div>`;
+  if (T.i >= T.ids.length) {
+    return `${head}<div class="hero"><div class="d">おつかれさまでした</div><div class="lead">${T.ids.length}件を見終わりました</div></div>
+      <div class="tiles"><div class="tile"><div class="v">${nDone}</div><div class="l">済んだ</div></div><div class="tile"><div class="v">${nLater}</div><div class="l">まだ</div></div><div class="tile"><div class="v">${open().length}</div><div class="l">未対応ぜんぶ</div></div></div>
+      ${nDone ? '<div class="foot">完了にしたものは、朝の「おはよう」で ToDo.md の「完了」に移ります</div>' : ''}
+      <div class="row" style="margin-top:18px"><button class="btn main" data-act="talkend">ToDoに戻る</button></div>`;
+  }
+  const t = S.todos.find(x => x.id === T.ids[T.i]);
+  if (!t || t.done) { T.i++; return renderTalk(); } // ほかで完了になったものは飛ばす
+  const q = ASK[t.kind] || 'これは済みましたか？';
+  const more = [t.source && `発生元:${esc(t.source)}`, t.link && `詳細:${linkHtml(t.link)}`, t.added && `追加:${fmtDay(t.added)}`].filter(Boolean).join('<br>');
+  const pct = Math.round(T.i / T.ids.length * 100);
+  return `${head}
+    <div class="prog"><i style="width:${pct}%"></i></div>
+    <div class="progn">${T.i + 1} / ${T.ids.length}${nDone ? ` ・ 済んだ ${nDone}` : ''}</div>
+    <div class="talkcard k-${esc(t.kind)}">
+      <div class="meta"><span class="tag ${esc(t.kind)}">${esc(t.kind)}</span>${dueHtml(t)}</div>
+      <div class="ttitle">${esc(t.title)}</div>
+      ${t.note ? `<div class="tnote">${esc(t.note)}</div>` : ''}
+      ${more ? `<div class="tmore">${more}</div>` : ''}
+    </div>
+    <div class="bubble"><span class="who">秘書</span>${esc(q)}</div>
+    <div class="talkbtns">
+      <button class="btn main" data-act="tdone">はい、済んだ</button>
+      <button class="btn" data-act="tlater">まだ</button>
+    </div>
+    ${T.i > 0 ? '<button class="toggle" data-act="tprev" style="justify-content:center">‹ 1つ前に戻る</button>' : ''}`;
+}
+async function talkAnswer(a) {
+  const T = S.talk; if (!T || T.i >= T.ids.length) return;
+  if (Date.now() - (T.at || 0) < 500) return; // 2度押しで次の件まで消さない
+  T.at = Date.now();
+  const id = T.ids[T.i];
+  T.log = T.log.filter(x => x.id !== id);
+  T.log.push({ id, a });
+  T.i++;
+  if (a === 'done') await setDone(id, true); else render();
+  scrollTo(0, 0);
+}
+async function talkPrev() {
+  const T = S.talk; if (!T || T.i === 0) return;
+  T.i--;
+  const id = T.ids[T.i];
+  const was = T.log.find(x => x.id === id);
+  T.log = T.log.filter(x => x.id !== id);
+  if (was && was.a === 'done') await setDone(id, false); else render(); // 「済んだ」を取り消して聞き直す
 }
 
 const SECTIONS = [['Schedule', '今日の予定'], ['Todo', '今日やること'], ['Mail', '返信していないメール'], ['Drafts', '送信待ち'], ['Moves', '各プロジェクトの動き'], ['Paused', '昨日まで止まっている会話'], ['Advice', '秘書から一言']];
@@ -443,6 +505,16 @@ function renderDocs() {
     <div class="foot">資料はClaudeが作った時に棚に入れます</div>`;
 }
 const docCache = new Map();
+// スクリプト入りの資料の中に足す小さな道具:等倍の幅・高さを親(アプリ)に知らせ、親から言われた倍率にする
+const FRAME_HELPER = `<script>(function(){var z=1;function send(){var d=document.documentElement;d.style.zoom=1;var w=Math.max(d.scrollWidth,1),h=d.scrollHeight;d.style.zoom=z;parent.postMessage({hishoSize:{w:w,h:h}},'*');}
+addEventListener('load',function(){send();setTimeout(send,400);setTimeout(send,1500);});addEventListener('click',function(){setTimeout(send,300);});
+addEventListener('message',function(e){if(e.source===parent&&e.data&&typeof e.data.hishoZoom==='number'){z=e.data.hishoZoom;document.documentElement.style.zoom=z;}});})();<\/script>`;
+let frameCtl = null;
+addEventListener('message', e => {
+  if (!frameCtl || !frameCtl.f.isConnected || e.source !== frameCtl.f.contentWindow) return;
+  const s = e.data && e.data.hishoSize;
+  if (s && s.w > 0 && s.h > 0) frameCtl.onSize({ w: Math.min(s.w, 4000), h: Math.min(s.h, 60000) });
+});
 async function showDoc(id) {
   const x = S.docs.find(y => y.id === id); const box = $('#viewer');
   if (!x || !box) return;
@@ -452,11 +524,30 @@ async function showDoc(id) {
     if (!S.docView || S.docView.d !== id) return; // 開いている間に別の画面へ移った
     const f = document.createElement('iframe');
     f.className = 'docframe'; f.title = x.title;
-    // スクリプトは動かさない(allow-scripts を付けない)。リンクは新しいタブで開く
-    f.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox');
-    f.srcdoc = /<head[^>]*>/i.test(html) ? html.replace(/<head([^>]*)>/i, '<head$1><base target="_blank">') : '<base target="_blank">' + html;
+    // 月次レポートのように、スクリプトで中身を描く資料がある(2026-12-01)。
+    // その時だけスクリプトを動かす。ただしアプリとは別の場所(allow-same-origin を付けない)として開くので、
+    // 資料のスクリプトからはアプリのサインイン情報に届かない。大きさは資料の中から postMessage で知らせてもらう
+    const scripted = /<script/i.test(html);
+    let html2 = /<head[^>]*>/i.test(html) ? html.replace(/<head([^>]*)>/i, '<head$1><base target="_blank">') : '<base target="_blank">' + html;
+    if (scripted) {
+      f.setAttribute('sandbox', 'allow-scripts allow-popups allow-popups-to-escape-sandbox');
+      html2 += FRAME_HELPER;
+    } else {
+      // スクリプトの無い資料は、これまでどおりスクリプトを動かさない
+      f.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox');
+    }
+    f.srcdoc = html2;
     // A4の資料はスマホでは小さいので、「全体」(幅に合わせる)と「拡大」(そのままの大きさで横にも動かす)を切り替える
+    let size = null; // スクリプト入りの資料の、等倍の幅・高さ
     const fit = () => {
+      if (scripted) {
+        if (!size) { f.style.height = '80vh'; return; }
+        const z = S.docZoom ? 1 : Math.min(1, box.clientWidth / Math.max(size.w, 1));
+        f.style.width = S.docZoom ? size.w + 'px' : '100%';
+        f.style.height = Math.ceil(size.h * z) + 8 + 'px';
+        f.contentWindow && f.contentWindow.postMessage({ hishoZoom: z }, '*');
+        return;
+      }
       try {
         const de = f.contentDocument.documentElement;
         de.style.zoom = 1; f.style.width = '100%';
@@ -468,6 +559,7 @@ async function showDoc(id) {
       } catch { f.style.height = '80vh'; }
     };
     f.onload = fit;
+    if (scripted) frameCtl = { f, onSize: s => { size = s; fit(); } };
     const bar = document.createElement('div');
     bar.className = 'zoombar';
     bar.innerHTML = `<button data-z="0">全体</button><button data-z="1">拡大</button>`;
@@ -501,9 +593,9 @@ function render() {
   const n = open().length;
   const b = $('#badge'); b.hidden = !n; b.textContent = n;
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.tab === S.tab));
-  $('#fab').style.display = S.tab === 'todo' ? '' : 'none';
+  $('#fab').style.display = S.tab === 'todo' && !S.talk ? '' : 'none';
   if (!S.loaded) { $('#main').innerHTML = '<div class="empty">読み込み中…</div>'; return; }
-  $('#main').innerHTML = S.tab === 'todo' ? renderTodo() : S.tab === 'today' ? renderToday() : S.tab === 'docs' ? renderDocs() : renderPast();
+  $('#main').innerHTML = S.tab === 'todo' ? (S.talk ? renderTalk() : renderTodo()) : S.tab === 'today' ? renderToday() : S.tab === 'docs' ? renderDocs() : renderPast();
   if (S.tab === 'docs' && S.docView && S.docView.d) showDoc(S.docView.d);
 }
 
@@ -616,7 +708,7 @@ async function save() {
 
 document.addEventListener('click', e => {
   const tab = e.target.closest('.tabs button');
-  if (tab) { S.tab = tab.dataset.tab; S.pastOpen = null; S.docView = null; render(); scrollTo(0, 0); return; }
+  if (tab) { S.tab = tab.dataset.tab; S.pastOpen = null; S.docView = null; S.talk = null; render(); scrollTo(0, 0); return; }
   const pj = e.target.closest('[data-proj]');
   if (pj) { S.docView = { p: pj.dataset.proj }; render(); scrollTo(0, 0); return; }
   const dc = e.target.closest('[data-doc]');
@@ -640,6 +732,11 @@ document.addEventListener('click', e => {
     case 'showended': S.showEnded = !S.showEnded; return render();
     case 'endproj': return setProject(S.docView.p, '終了');
     case 'reopen': return setProject(S.docView.p, '進行中');
+    case 'talk': return startTalk();
+    case 'talkend': S.talk = null; render(); return scrollTo(0, 0);
+    case 'tdone': return talkAnswer('done');
+    case 'tlater': return talkAnswer('later');
+    case 'tprev': return talkPrev();
   }
 });
 $('#refresh').onclick = () => load();
