@@ -1,5 +1,5 @@
 // 秘書アプリの画面ファイルだけを手元に置く(データ=リストの中身は置かない)
-const C = 'hisho-v1';
+const C = 'hisho-v2';
 const SHELL = ['./', './index.html', './app.js', './manifest.webmanifest', './icon.svg'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(C).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', e => {

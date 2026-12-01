@@ -1,6 +1,7 @@
 'use strict';
-// 秘書アプリ(森光さん用の試作)
-// データは森光さんのOneDriveのリスト「秘書ToDo」「秘書の記録」を Microsoft Graph で直接読み書きする。
+// 秘書アプリ(試作)
+// データは「サインインした本人」のOneDriveのリスト「秘書ToDo」「秘書の記録」を Microsoft Graph で直接読み書きする。
+// 読むのは本人のOneDriveだけ。ほかの人のリストは読まない。
 // アプリの中にはデータを持たない(会社のM365の外にデータを置かない)。
 // ?demo を付けて開くと、見本のデータで画面だけ確かめられる(リストには触らない)。
 
@@ -8,7 +9,7 @@ const CFG = {
   clientId: 'a960fb49-3fe6-4eeb-836d-26cf6d155dc6', // Entra ID「秘書アプリ(森光)」(2026-11-30 登録)。Entra ID に登録したアプリの「アプリケーション (クライアント) ID」
   tenant: 'ohric.jp',
   spHost: 'ohric3411-my.sharepoint.com',
-  sitePath: '/personal/morimitsu_ohric_jp',
+  // 本人のOneDriveの場所は、サインインしたアカウント(例 yamada@ohric.jp)から決める → /personal/yamada_ohric_jp
   todoList: '秘書ToDo',
   recList: '秘書の記録',
   scope: 'openid profile offline_access https://graph.microsoft.com/Sites.ReadWrite.All',
@@ -30,6 +31,7 @@ const ls = {
   set(k, v) { try { v == null ? localStorage.removeItem('hisho.' + k) : localStorage.setItem('hisho.' + k, JSON.stringify(v)); } catch { } },
 };
 class NeedLogin extends Error { }
+class NeedSetup extends Error { }
 
 const KINDS = ['至急', '期限', '判断', '送信待ち', '確認', '報告', 'その他'];
 const ORDER = Object.fromEntries(KINDS.map((k, i) => [k, i]));
@@ -58,6 +60,24 @@ const Auth = {
     const j = await r.json();
     if (!r.ok) throw new Error(j.error_description || j.error || String(r.status));
     ls.set('tok', { at: j.access_token, rt: j.refresh_token, exp: Date.now() + (j.expires_in - 120) * 1000 });
+    const upn = this.upnOf(j.id_token) || this.upnOf(j.access_token);
+    if (upn) {
+      if (ls.get('me') !== upn) { ls.set('ids', null); ls.set('cache', null); } // 別の人に変わったら、前の人の控えは使わない
+      ls.set('me', upn);
+    }
+  },
+  // トークンの中のアカウント名(例 yamada@ohric.jp)を取り出す
+  upnOf(jwt) {
+    try {
+      const p = JSON.parse(decodeURIComponent(escape(atob(jwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))));
+      const u = String(p.preferred_username || p.upn || p.unique_name || '').toLowerCase();
+      return /@ohric\.jp$/.test(u) ? u : null;
+    } catch { return null; }
+  },
+  sitePath() {
+    const u = ls.get('me');
+    if (!u) throw new NeedLogin();
+    return '/personal/' + u.replace(/[^a-z0-9]/g, '_');
   },
   async handleRedirect() {
     const p = new URLSearchParams(location.search);
@@ -76,8 +96,12 @@ const Auth = {
     try { await this.tokenReq({ grant_type: 'refresh_token', refresh_token: t.rt }); return ls.get('tok').at; }
     catch { ls.set('tok', null); throw new NeedLogin(); }
   },
-  signedIn() { return !!ls.get('tok'); },
-  logout() { ls.set('tok', null); ls.set('cache', null); ls.set('ids', null); },
+  signedIn() {
+    const t = ls.get('tok');
+    if (t && !ls.get('me')) { const u = this.upnOf(t.at); if (u) ls.set('me', u); } // 前の版でサインインしていた人
+    return !!t && !!ls.get('me');
+  },
+  logout() { ls.set('tok', null); ls.set('cache', null); ls.set('ids', null); ls.set('me', null); },
 };
 
 // ---------- データ(リスト) ----------
@@ -103,16 +127,34 @@ const Graph = {
     if (!r.ok) throw new Error('通信に失敗しました(' + r.status + ')');
     return r.status === 204 ? null : r.json();
   },
-  async ids() {
-    let ids = ls.get('ids');
-    if (ids) return ids;
-    const site = await this.g(`/sites/${CFG.spHost}:${CFG.sitePath}`);
+  async find() {
+    const site = await this.g(`/sites/${CFG.spHost}:${Auth.sitePath()}`);
     const lists = (await this.g(`/sites/${site.id}/lists?$select=id,displayName&$top=200`)).value;
     const by = n => (lists.find(l => l.displayName === n) || {}).id;
-    ids = { sid: site.id, todo: by(CFG.todoList), rec: by(CFG.recList) };
-    if (!ids.todo) throw new Error(`リスト「${CFG.todoList}」が見つかりません`);
+    return { sid: site.id, todo: by(CFG.todoList), rec: by(CFG.recList), me: ls.get('me') };
+  },
+  async ids() {
+    let ids = ls.get('ids');
+    if (ids && ids.me === ls.get('me')) return ids;
+    ids = await this.find();
+    if (!ids.todo) throw new NeedSetup();
     ls.set('ids', ids);
     return ids;
+  },
+  // 最初の準備:本人のOneDriveに2つのリストを作る(すでにあるものは作らない・触らない)
+  async setup() {
+    const f = await this.find();
+    const txt = (name, multi) => ({ name, text: multi ? { allowMultipleLines: true, linesForEditing: 6 } : {} });
+    const day = name => ({ name, dateTime: { format: 'dateOnly' } });
+    const num = name => ({ name, number: {} });
+    const yes = name => ({ name, boolean: {} });
+    const mk = (displayName, columns) => this.g(`/sites/${f.sid}/lists`, { method: 'POST', body: JSON.stringify({ displayName, columns, list: { template: 'genericList' } }) });
+    if (!f.todo) await mk(CFG.todoList, [
+      { name: 'Kind', choice: { choices: KINDS } }, day('Due'), txt('Note', true), txt('Source'), txt('Link', true), day('Added'),
+      yes('Done'), { name: 'DoneAt', dateTime: { format: 'dateTime' } }, txt('Key'), yes('Synced'), num('Rank'),
+    ]);
+    if (!f.rec) await mk(CFG.recList, [day('Day'), ...REC_TEXT.map(k => txt(k, k !== 'PhoneSync')), ...['NSched', 'NTodo', 'NMail', 'NCheck', 'NDraft'].map(num)]);
+    ls.set('ids', null);
   },
   async all(listId, fields) {
     const { sid } = await this.ids();
@@ -301,6 +343,33 @@ function renderSignin(msg) {
   if (ready) $('#login').onclick = () => Auth.login();
 }
 
+// 本人のOneDriveにリストがまだ無い人(はじめて使う人)
+function renderSetup(msg) {
+  $('#fab').style.display = 'none';
+  document.querySelector('.tabs').style.display = 'none';
+  $('#main').innerHTML = `<div class="signin">
+    <img class="logo" src="icon.svg" alt="">
+    <h1>はじめに</h1>
+    <p>${esc(ls.get('me') || '')} さんのOneDriveに、<br>ToDoと朝のまとめを入れるリスト(「${CFG.todoList}」「${CFG.recList}」)がまだありません。</p>
+    <p>下のボタンで、あなたのOneDriveの「マイ リスト」に2つ作ります。見られるのはあなただけです。</p>
+    ${msg ? `<p style="color:var(--red)">${esc(msg)}</p>` : ''}
+    <button class="btn main" id="setup">リストを作って始める</button>
+    <p><button class="btn" id="other">別のアカウントでサインインし直す</button></p>
+  </div>`;
+  $('#setup').onclick = async e => {
+    e.target.disabled = true; e.target.textContent = '作っています…';
+    try {
+      await Graph.setup();
+      document.querySelector('.tabs').style.display = '';
+      load();
+    } catch (err) {
+      if (err instanceof NeedLogin) return renderSignin('もう一度サインインしてください');
+      renderSetup('作れませんでした(' + (err.message || '') + ')。置鮎さん → 堀田店長 → 森光取締役 → 三浦社長 の順に相談してください。');
+    }
+  };
+  $('#other').onclick = () => { Auth.logout(); renderSignin(); };
+}
+
 // ---------- 動き ----------
 let toastTimer;
 function toast(msg, act) {
@@ -320,7 +389,8 @@ async function load(quiet) {
     render();
   } catch (e) {
     if (e instanceof NeedLogin) { renderSignin(); return; }
-    const c = !DEMO && ls.get('cache');
+    if (e instanceof NeedSetup) { renderSetup(); return; }
+    const c = !DEMO && ls.get('cache'); // 人が変わった時は tokenReq で消している
     if (c && !S.loaded) { Object.assign(S, { todos: c.todos, recs: c.recs, loaded: true, stale: true }); render(); }
     if (!quiet) toast(e.message || '読み込めませんでした');
   } finally { btn.classList.remove('spin'); }
