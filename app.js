@@ -12,6 +12,7 @@ const CFG = {
   // 本人のOneDriveの場所は、サインインしたアカウント(例 yamada@ohric.jp)から決める → /personal/yamada_ohric_jp
   todoList: '秘書ToDo',
   recList: '秘書の記録',
+  docList: '秘書の資料', // 資料の棚(2026-12-01 追加)。資料そのものはOneDriveに置き、ここには名前・要点・場所だけを入れる
   scope: 'openid profile offline_access https://graph.microsoft.com/Sites.ReadWrite.All',
 };
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -117,6 +118,14 @@ const normRec = f => {
   ['NSched', 'NTodo', 'NMail', 'NCheck', 'NDraft'].forEach(k => (r[k] = f[k] == null ? null : Math.round(f[k])));
   return r;
 };
+// 資料の棚:プロジェクト(進行中→終了)と、定期の報告(週報・月報)
+const SHELVES = ['プロジェクト', '週報', '月報', 'その他'];
+const DOC_FIELDS = 'Title,Shelf,Project,State,Day,Points,Think,DriveId,ItemId,Place';
+const normDoc = f => ({
+  id: String(f.id), title: f.Title || '', shelf: SHELVES.includes(f.Shelf) ? f.Shelf : 'その他', project: f.Project || '',
+  state: f.State === '終了' ? '終了' : '進行中', day: dayOf(f.Day), points: plain(f.Points).trim(), think: plain(f.Think).trim(),
+  driveId: f.DriveId || '', itemId: f.ItemId || '', place: f.Place || '',
+});
 
 const Graph = {
   async g(path, opt = {}) {
@@ -131,7 +140,23 @@ const Graph = {
     const site = await this.g(`/sites/${CFG.spHost}:${Auth.sitePath()}`);
     const lists = (await this.g(`/sites/${site.id}/lists?$select=id,displayName&$top=200`)).value;
     const by = n => (lists.find(l => l.displayName === n) || {}).id;
-    return { sid: site.id, todo: by(CFG.todoList), rec: by(CFG.recList), me: ls.get('me') };
+    return { sid: site.id, todo: by(CFG.todoList), rec: by(CFG.recList), docs: by(CFG.docList), me: ls.get('me') };
+  },
+  // 資料の棚(「秘書の資料」)が無ければ作る。ToDo・記録のリストには触らない
+  async ensureDocs() {
+    const ids = await this.ids();
+    if (ids.docs) return ids;
+    const txt = (name, multi) => ({ name, text: multi ? { allowMultipleLines: true, linesForEditing: 6 } : {} });
+    await this.g(`/sites/${ids.sid}/lists`, {
+      method: 'POST', body: JSON.stringify({
+        displayName: CFG.docList, list: { template: 'genericList' }, columns: [
+          { name: 'Shelf', choice: { choices: SHELVES } }, txt('Project'), { name: 'State', choice: { choices: ['進行中', '終了'] } },
+          { name: 'Day', dateTime: { format: 'dateOnly' } }, txt('Points', true), txt('Think', true), txt('DriveId'), txt('ItemId'), txt('Place'),
+        ],
+      }),
+    });
+    ls.set('ids', null);
+    return this.ids();
   },
   async ids() {
     let ids = ls.get('ids');
@@ -164,12 +189,38 @@ const Graph = {
     return out.map(x => ({ ...x.fields, id: x.id }));
   },
   async load() {
-    const ids = await this.ids();
-    const [t, r] = await Promise.all([
+    // 資料の棚が無くても、ToDo・記録はいつもどおり出す(棚はアプリの権限では作れないことがあるため)
+    let ids = await this.ids();
+    if (!ids.docs) { ls.set('ids', null); ids = await this.ids(); }
+    const [t, r, d] = await Promise.all([
       this.all(ids.todo, 'Title,Kind,Due,Note,Source,Link,Added,Done,DoneAt'),
       ids.rec ? this.all(ids.rec, ['Title', 'Day', ...REC_TEXT, 'NSched', 'NTodo', 'NMail', 'NCheck', 'NDraft'].join(',')) : [],
+      ids.docs ? this.all(ids.docs, DOC_FIELDS) : [],
     ]);
-    return { todos: t.map(normTodo), recs: r.map(normRec) };
+    return { todos: t.map(normTodo), recs: r.map(normRec), docs: d.map(normDoc) };
+  },
+  // プロジェクトを終了にする/進行中に戻す(そのプロジェクトの資料すべて)
+  async setProjectState(docs, state) {
+    const { sid, docs: lid } = await this.ids();
+    for (const d of docs) await this.g(`/sites/${sid}/lists/${lid}/items/${d.id}/fields`, { method: 'PATCH', body: JSON.stringify({ State: state }) });
+  },
+  // 資料の中身(OneDriveのHTML)を読む。サインインした本人が開ける資料だけが読める
+  async content(d) {
+    if (!d.driveId || !d.itemId) throw new Error('資料の場所が登録されていません');
+    const j = await this.g(`/drives/${d.driveId}/items/${d.itemId}`);
+    const url = j['@microsoft.graph.downloadUrl'];
+    if (!url) throw new Error('資料を開けませんでした');
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('資料を開けませんでした(' + r.status + ')');
+    return r.text();
+  },
+  // 資料を棚に足す(Claude が登録に使う。画面には足すボタンを出さない)
+  async addDoc(x) {
+    const { sid, docs } = await this.ensureDocs();
+    const fields = { Title: x.title, Shelf: x.shelf, Project: x.project || '', State: x.state || '進行中', Points: x.points || '', Think: x.think || '', DriveId: x.driveId, ItemId: x.itemId, Place: x.place || '' };
+    if (x.day) fields.Day = x.day + 'T00:00:00Z';
+    const j = await this.g(`/sites/${sid}/lists/${docs}/items`, { method: 'POST', body: JSON.stringify({ fields }) });
+    return String(j.id);
   },
   async setDone(id, done) {
     const { sid, todo } = await this.ids();
@@ -210,8 +261,20 @@ const Demo = (() => {
     NSched: 2, NTodo: 2, NMail: 1, NCheck: 1, NDraft: 1,
   });
   const recs = [rec(0, '今日は至急の見積と、月末の請求書の承認が中心です。'), rec(1, '定例会議の準備と、研修資料のたたき台。'), rec(2, '休み明け。返していないメールが3件あります。')];
+  const doc = (id, shelf, project, state, day, title, points, think) => ({ id: String(id), shelf, project, state, day: d(day), title, points, think, driveId: 'demo', itemId: String(id), place: '共有フォルダ(見本)' });
+  const docs = [
+    doc(201, 'プロジェクト', '研修の作り直し', '進行中', 0, '研修資料 たたき台(第2版)', '新人向けを3回に分けた\n実習の時間を倍にした', '実習の講師を誰にするか\n来月の会議で決める'),
+    doc(202, 'プロジェクト', '研修の作り直し', '進行中', -7, '研修資料 たたき台(第1版)', '今の研修の課題を5つに整理', ''),
+    doc(203, 'プロジェクト', '備品の入れ替え', '進行中', -3, '備品 2社の見積の比べ', 'A社のほうが保守が手厚い', 'どちらにするか決める'),
+    doc(204, '週報', '', '進行中', -1, '週報(見本)', '今週の動きを3行で', ''),
+    doc(205, '月報', '', '進行中', -20, '月報(見本)', '先月の数字のまとめ', ''),
+    doc(206, 'プロジェクト', '展示会の出展', '終了', -40, '展示会 ふり返り', '来場は予定どおり', ''),
+  ];
+  const sample = t => `<!doctype html><meta charset="utf-8"><title>${t}</title><style>body{font-family:sans-serif;background:#e4e4e4;margin:0}.page{width:210mm;min-height:120mm;margin:10mm auto;background:#fff;padding:12mm 14mm}h1{border-left:3mm solid #c40e24;padding-left:4mm}</style><div class="page"><h1>${t}</h1><p>ここに資料(A4のHTML)がそのまま出ます。これは見本です。</p><p><a href="https://example.com">外のリンクは新しいタブで開きます</a></p></div>`;
   return {
-    async load() { await new Promise(r => setTimeout(r, 250)); return { todos: todos.map(x => ({ ...x })), recs }; },
+    async load() { await new Promise(r => setTimeout(r, 250)); return { todos: todos.map(x => ({ ...x })), recs, docs: docs.map(x => ({ ...x })) }; },
+    async setProjectState(list, state) { list.forEach(x => { const o = docs.find(y => y.id === x.id); if (o) o.state = state; }); },
+    async content(x) { await new Promise(r => setTimeout(r, 200)); return sample(x.title); },
     async setDone(id, done) { const t = todos.find(x => x.id === id); t.done = done; t.doneAt = done ? new Date().toISOString() : null; },
     async add(t) { const id = String(++n); todos.push({ id, ...t, source: 'スマホで追加', link: '', added: today(), done: false, doneAt: null }); return id; },
   };
@@ -219,7 +282,8 @@ const Demo = (() => {
 const Store = DEMO ? Demo : Graph;
 
 // ---------- 画面 ----------
-const S = { tab: 'todo', filter: 'all', todos: [], recs: [], showDone: false, pastOpen: null, stale: false, loaded: false };
+const S = { tab: 'todo', filter: 'all', todos: [], recs: [], docs: [], showDone: false, pastOpen: null, stale: false, loaded: false,
+  docView: null, showEnded: false }; // docView: {p:'プロジェクト名'} か {d:'資料のid'}
 const FILTERS = [
   ['all', 'すべて', () => true],
   ['至急', '至急', t => t.kind === '至急'],
@@ -319,6 +383,119 @@ function renderPast() {
     </button>`).join('')}</div>`;
 }
 
+// ---------- 資料の棚 ----------
+const byDay = (a, b) => (b.day || '').localeCompare(a.day || '') || Number(b.id) - Number(a.id);
+function projects(state) {
+  const m = new Map();
+  S.docs.filter(x => x.shelf === 'プロジェクト' && x.state === state).forEach(x => {
+    const k = x.project || '(名前なし)';
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(x);
+  });
+  return [...m.entries()].map(([name, ds]) => ({ name, docs: ds.sort(byDay) })).sort((a, b) => byDay(a.docs[0], b.docs[0]));
+}
+const thinkOf = ds => (ds.find(x => x.think) || {}).think || '';
+function docRow(x, showShelf) {
+  return `<button class="rec doc" data-doc="${esc(x.id)}"><div class="d">${showShelf ? `<span class="tag">${esc(x.shelf)}</span> ` : ''}${esc(x.title)}</div>
+    <div class="lead">${x.day ? fmtDay(x.day) : ''}${x.points ? ' ・ ' + esc(x.points.split(/\r?\n/)[0]) : ''}</div></button>`;
+}
+function projCard(p) {
+  const th = thinkOf(p.docs);
+  return `<button class="rec proj" data-proj="${esc(p.name)}"><div class="d">${esc(p.name)}</div>
+    ${th ? `<div class="think"><b>考えること</b>${esc(th.split(/\r?\n/).slice(0, 2).join(' / '))}</div>` : ''}
+    <div class="nums"><span>資料<b>${p.docs.length}</b></span><span>最新<b>${p.docs[0].day ? fmtDay(p.docs[0].day) : '–'}</b></span></div></button>`;
+}
+function renderDocs() {
+  const v = S.docView;
+  if (v && v.d) {
+    const x = S.docs.find(y => y.id === v.d);
+    if (x) return `<button class="back" data-act="docback">‹ ${esc(v.from || '資料')}</button>
+      <div class="hero"><div class="d">${x.day ? fmtDay(x.day) : ''}${x.project ? ' ・ ' + esc(x.project) : ''}</div><div class="lead">${esc(x.title)}</div></div>
+      ${x.points ? `<h2 class="sec">要点</h2><div class="box">${linesHtml(x.points)}</div>` : ''}
+      ${x.think ? `<h2 class="sec">考えること</h2><div class="box">${linesHtml(x.think)}</div>` : ''}
+      <h2 class="sec">資料</h2><div class="viewer" id="viewer"><div class="empty">資料を開いています…</div></div>
+      ${x.place ? `<div class="foot">置き場所:${esc(x.place)}</div>` : ''}`;
+  }
+  if (v && v.p) {
+    const all = S.docs.filter(y => y.shelf === 'プロジェクト' && (y.project || '(名前なし)') === v.p).sort(byDay);
+    if (all.length) {
+      const ended = all.every(y => y.state === '終了');
+      const th = thinkOf(all);
+      return `<button class="back" data-act="docback">‹ 資料</button>
+        <div class="hero"><div class="d">${ended ? '終了したプロジェクト' : '進行中のプロジェクト'}</div><div class="lead">${esc(v.p)}</div></div>
+        ${th ? `<h2 class="sec">考えること</h2><div class="box">${linesHtml(th)}</div>` : ''}
+        <h2 class="sec">資料 <span class="n">${all.length}</span></h2><div class="list">${all.map(x => docRow(x)).join('')}</div>
+        <button class="btn endbtn" data-act="${ended ? 'reopen' : 'endproj'}">${ended ? '進行中に戻す' : 'このプロジェクトを終了にする'}</button>
+        <div class="foot">${ended ? '' : '終了にしても資料は消えません。下の「終了」の棚に移ります。'}</div>`;
+    }
+  }
+  const act = projects('進行中');
+  const ended = projects('終了');
+  const reg = S.docs.filter(x => x.shelf !== 'プロジェクト').sort(byDay).slice(0, 30);
+  return `
+    ${S.stale ? '<div class="banner">つながらないため、前に読み込んだ内容を出しています。</div>' : ''}
+    <h2 class="sec">進行中のプロジェクト <span class="n">${act.length}</span></h2>
+    <div class="list">${act.map(projCard).join('') || emptyHtml('進行中のプロジェクトの資料はありません')}</div>
+    <h2 class="sec">定期の報告 <span class="n">${reg.length}</span></h2>
+    <div class="list">${reg.map(x => docRow(x, true)).join('') || '<div class="empty" style="padding:16px 0">週報・月報はまだありません</div>'}</div>
+    ${ended.length ? `<button class="toggle" data-act="showended">${S.showEnded ? '▾' : '▸'} 終了したプロジェクト(${ended.length})</button>
+      ${S.showEnded ? `<div class="list">${ended.map(projCard).join('')}</div>` : ''}` : ''}
+    <div class="foot">資料はClaudeが作った時に棚に入れます</div>`;
+}
+const docCache = new Map();
+async function showDoc(id) {
+  const x = S.docs.find(y => y.id === id); const box = $('#viewer');
+  if (!x || !box) return;
+  try {
+    let html = docCache.get(id);
+    if (!html) { html = await Store.content(x); docCache.set(id, html); }
+    if (!S.docView || S.docView.d !== id) return; // 開いている間に別の画面へ移った
+    const f = document.createElement('iframe');
+    f.className = 'docframe'; f.title = x.title;
+    // スクリプトは動かさない(allow-scripts を付けない)。リンクは新しいタブで開く
+    f.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox');
+    f.srcdoc = /<head[^>]*>/i.test(html) ? html.replace(/<head([^>]*)>/i, '<head$1><base target="_blank">') : '<base target="_blank">' + html;
+    // A4の資料はスマホでは小さいので、「全体」(幅に合わせる)と「拡大」(そのままの大きさで横にも動かす)を切り替える
+    const fit = () => {
+      try {
+        const de = f.contentDocument.documentElement;
+        de.style.zoom = 1; f.style.width = '100%';
+        const w = Math.max(de.scrollWidth, 1), h = de.scrollHeight;
+        if (S.docZoom) { f.style.width = w + 'px'; f.style.height = h + 8 + 'px'; return; }
+        const z = Math.min(1, box.clientWidth / w);
+        de.style.zoom = z;
+        f.style.height = Math.ceil(h * z) + 8 + 'px';
+      } catch { f.style.height = '80vh'; }
+    };
+    f.onload = fit;
+    const bar = document.createElement('div');
+    bar.className = 'zoombar';
+    bar.innerHTML = `<button data-z="0">全体</button><button data-z="1">拡大</button>`;
+    const paint = () => bar.querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.z === (S.docZoom ? 1 : 0)));
+    bar.onclick = ev => { const b = ev.target.closest('button'); if (!b) return; S.docZoom = b.dataset.z === '1'; paint(); fit(); };
+    paint();
+    const sc = document.createElement('div'); sc.className = 'scroller'; sc.appendChild(f);
+    box.innerHTML = ''; box.append(bar, sc);
+  } catch (e) {
+    if (e instanceof NeedLogin) return renderSignin('もう一度サインインしてください');
+    box.innerHTML = `<div class="empty">${esc(e.message || '資料を開けませんでした')}<br><span style="font-size:13px">パソコンでは、置き場所のフォルダから開けます。</span></div>`;
+  }
+}
+async function setProject(name, state) {
+  const ds = S.docs.filter(y => y.shelf === 'プロジェクト' && (y.project || '(名前なし)') === name);
+  if (state === '終了' && !confirm(`「${name}」を終了にしますか?(資料は消えません)`)) return;
+  const old = ds.map(y => y.state);
+  ds.forEach(y => (y.state = state)); S.docView = null; render();
+  try {
+    await Store.setProjectState(ds, state);
+    toast(state === '終了' ? '終了の棚に移しました' : '進行中に戻しました', state === '終了' ? () => setProject(name, '進行中') : null);
+  } catch (e) {
+    ds.forEach((y, i) => (y.state = old[i])); render();
+    if (e instanceof NeedLogin) return renderSignin('もう一度サインインしてください');
+    toast('保存できませんでした。もう一度お試しください');
+  }
+}
+
 function render() {
   $('#today').textContent = fmtDay(today());
   const n = open().length;
@@ -326,7 +503,8 @@ function render() {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.tab === S.tab));
   $('#fab').style.display = S.tab === 'todo' ? '' : 'none';
   if (!S.loaded) { $('#main').innerHTML = '<div class="empty">読み込み中…</div>'; return; }
-  $('#main').innerHTML = S.tab === 'todo' ? renderTodo() : S.tab === 'today' ? renderToday() : renderPast();
+  $('#main').innerHTML = S.tab === 'todo' ? renderTodo() : S.tab === 'today' ? renderToday() : S.tab === 'docs' ? renderDocs() : renderPast();
+  if (S.tab === 'docs' && S.docView && S.docView.d) showDoc(S.docView.d);
 }
 
 function renderSignin(msg) {
@@ -385,13 +563,13 @@ async function load(quiet) {
   try {
     const d = await Store.load();
     Object.assign(S, d, { loaded: true, stale: false });
-    if (!DEMO) ls.set('cache', { todos: d.todos, recs: d.recs, at: Date.now() });
+    if (!DEMO) ls.set('cache', { todos: d.todos, recs: d.recs, docs: d.docs, at: Date.now() });
     render();
   } catch (e) {
     if (e instanceof NeedLogin) { renderSignin(); return; }
     if (e instanceof NeedSetup) { renderSetup(); return; }
     const c = !DEMO && ls.get('cache'); // 人が変わった時は tokenReq で消している
-    if (c && !S.loaded) { Object.assign(S, { todos: c.todos, recs: c.recs, loaded: true, stale: true }); render(); }
+    if (c && !S.loaded) { Object.assign(S, { todos: c.todos, recs: c.recs, docs: c.docs || [], loaded: true, stale: true }); render(); }
     if (!quiet) toast(e.message || '読み込めませんでした');
   } finally { btn.classList.remove('spin'); }
 }
@@ -438,7 +616,11 @@ async function save() {
 
 document.addEventListener('click', e => {
   const tab = e.target.closest('.tabs button');
-  if (tab) { S.tab = tab.dataset.tab; S.pastOpen = null; render(); scrollTo(0, 0); return; }
+  if (tab) { S.tab = tab.dataset.tab; S.pastOpen = null; S.docView = null; render(); scrollTo(0, 0); return; }
+  const pj = e.target.closest('[data-proj]');
+  if (pj) { S.docView = { p: pj.dataset.proj }; render(); scrollTo(0, 0); return; }
+  const dc = e.target.closest('[data-doc]');
+  if (dc) { S.docView = { d: dc.dataset.doc, back: S.docView, from: S.docView && S.docView.p ? S.docView.p : '資料' }; render(); scrollTo(0, 0); return; }
   const f = e.target.closest('[data-filter]');
   if (f) { S.filter = f.dataset.filter; render(); return; }
   const k = e.target.closest('[data-kind]');
@@ -454,6 +636,10 @@ document.addEventListener('click', e => {
     case 'toggle': if (!e.target.closest('a')) card.classList.toggle('open'); return;
     case 'showdone': S.showDone = !S.showDone; return render();
     case 'pastback': S.pastOpen = null; return render();
+    case 'docback': S.docView = S.docView && S.docView.back || null; render(); return scrollTo(0, 0);
+    case 'showended': S.showEnded = !S.showEnded; return render();
+    case 'endproj': return setProject(S.docView.p, '終了');
+    case 'reopen': return setProject(S.docView.p, '進行中');
   }
 });
 $('#refresh').onclick = () => load();
