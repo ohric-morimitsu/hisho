@@ -2,6 +2,7 @@
 // 資料タブの「新着(自動)」と「資料を足す(手動)」(2026-12-01 追加、12-02 探す場所を複数に)
 // 決めた場所(下のフォルダも含む)から、最近30日に作った・直した .html を探して並べる。
 // 開いて中身を見て、「プロジェクトに保管」「週報・月報に保管」「見送る」を選ぶ。
+// 保管先は、同じフォルダの資料や名前から見当をつけて、最初から選んでおく(guess。12-02 v13)。押すのは本人。
 // 保管・見送りはリスト「秘書の資料」に1行足す(見送りは Place='#skip:'+itemId の印の行で、棚には出さない)。
 // 探す場所は人ごとに決める。自分のOneDriveの場所(own:true)は、サインインした本人にしか見えない。
 //   森光:①自分のOneDriveの「99.森光専用（非公開）/12.AI作成資料」(AIで作った資料の固定の置き場所。2026-12-02 本人が整理)
@@ -131,7 +132,7 @@ const Inbox = {
       <div class="ibtns"><button class="chip" data-iact="search">${this.busy ? '探しています…' : '↻ 今すぐ探す'}</button><button class="chip" data-iact="browse">＋ 資料を足す</button></div>
       ${this.err ? `<div class="banner">${esc(this.err)}</div>` : ''}
       <div class="list">${this.items.slice(0, 8).map(x => `<button class="rec doc inew" data-inew="${esc(x.id)}"><div class="d"><span class="tag newtag">新着</span> ${esc(x.title)}</div>
-        <div class="lead">${fmtDay(x.day)} ・ ${esc(x.label)}${x.sub ? ' / ' + esc(x.sub) : ''}</div></button>`).join('')
+        <div class="lead">${fmtDay(x.day)} ・ ${esc(x.label)}${x.sub ? ' / ' + esc(x.sub) : ''}</div>${(g => g ? `<div class="lead">→ ${esc(g.project || g.shelf)}</div>` : '')(this.guess(x))}</button>`).join('')
         || `<div class="empty" style="padding:12px 0;font-size:14px">${this.searched ? `最近${INBOX_DAYS}日の新しいHTMLはありません` : '探しています…'}</div>`}</div>
       ${n > 8 ? `<div class="foot" style="margin-top:6px">ほかに${n - 8}件。保管か見送りをすると次が出ます</div>` : ''}`;
   },
@@ -140,16 +141,21 @@ const Inbox = {
     const x = this.find(id);
     if (!x) return `<button class="back" data-act="docback">‹ 資料</button>${emptyHtml('この資料は見つかりませんでした')}`;
     const projs = [...new Set(S.docs.filter(d => d.shelf === 'プロジェクト' && d.state === '進行中').map(d => d.project).filter(Boolean))];
-    const P = this.pick || (this.pick = { project: projs[0] || '' });
+    // 見当がつけば、そのプロジェクトを選んでおく(つかなければ何も選ばない)
+    const g = this.guess(x);
+    if (g && g.shelf === 'プロジェクト' && !projs.includes(g.project)) projs.unshift(g.project);
+    const P = this.pick || (this.pick = { project: g && g.shelf === 'プロジェクト' ? g.project : '' });
+    const mainOf = v => (g ? g.shelf === v : v === 'プロジェクト') ? ' main' : '';
     return `<button class="back" data-act="docback">‹ 資料</button>
       <div class="hero"><div class="d">${fmtDay(x.day)} ・ 新着</div><div class="lead">${esc(x.title)}</div></div>
       <h2 class="sec">どこに保管しますか</h2>
       <div class="box">
+        ${g ? `<div class="foot" style="margin:0 0 8px">${esc(g.why)}。違えば選び直してください</div>` : ''}
         <div class="field" style="margin-bottom:8px"><label>プロジェクト</label>
           <div class="kinds">${projs.map(p => `<button class="chip${P.project === p ? ' on' : ''}" data-iproj="${esc(p)}">${esc(p)}</button>`).join('')}</div>
           <input id="iNewProj" placeholder="新しいプロジェクト名(なくてもよい)" autocomplete="off" style="margin-top:8px" value="${projs.includes(P.project) ? '' : esc(P.project)}"></div>
-        <button class="btn main ibtn" data-iact="keep" data-v="プロジェクト">このプロジェクトに保管</button>
-        <div class="row"><button class="btn" data-iact="keep" data-v="週報">週報に保管</button><button class="btn" data-iact="keep" data-v="月報">月報に保管</button></div>
+        <button class="btn${mainOf('プロジェクト')} ibtn" data-iact="keep" data-v="プロジェクト">このプロジェクトに保管</button>
+        <div class="row"><button class="btn${mainOf('週報')}" data-iact="keep" data-v="週報">週報に保管</button><button class="btn${mainOf('月報')}" data-iact="keep" data-v="月報">月報に保管</button></div>
         <button class="btn ibtn skipbtn" data-iact="skip">見送る(新着に出さない)</button>
       </div>
       <h2 class="sec">資料</h2><div class="viewer" id="viewer"><div class="empty">資料を開いています…</div></div>
@@ -180,6 +186,51 @@ const Inbox = {
       if (e instanceof NeedLogin) return renderSignin('もう一度サインインしてください');
       toast('見送りにできませんでした。' + (e.message || ''));
     }
+  },
+  // 保管先の見当(2026-12-02 追加)。{ shelf, project, why } か null
+  // ①同じフォルダ(場所のいちばん上より下で、いちばん深く重なるもの)の資料が棚にあれば、その棚・プロジェクト
+  // ②なければ、ファイル名・フォルダ名の言葉が、進行中のプロジェクトの名前や中の資料の題名と重なるもの
+  // 当たらなければ null(本人が選ぶ)
+  guess(x) {
+    if (!x) return null;
+    const P = this.place(x.src);
+    const root = P ? (P.prefix + P.root).split('/') : [];
+    const dir = p => (p || '').split('/').slice(0, -1);
+    const xd = dir(x.place);
+    const live = S.docs.filter(d => d.state === '進行中' && d.place && !d.place.startsWith('#') && (d.shelf !== 'プロジェクト' || d.project));
+    let best = null, bestN = root.length;
+    const votes = new Map();
+    for (const d of live) {
+      const dd = d.place.endsWith('/') ? d.place.slice(0, -1).split('/') : dir(d.place);
+      let n = 0;
+      while (n < xd.length && n < dd.length && xd[n] === dd[n]) n++;
+      if (n <= root.length || root.some((s, i) => dd[i] !== s)) continue;
+      const k = d.shelf + '\t' + (d.shelf === 'プロジェクト' ? d.project : '');
+      if (n > bestN) { bestN = n; votes.clear(); }
+      if (n === bestN) votes.set(k, (votes.get(k) || 0) + 1);
+    }
+    for (const [k, c] of votes) if (!best || c > best.c) best = { k, c };
+    if (best) {
+      const [shelf, project] = best.k.split('\t');
+      return { shelf, project, why: '同じフォルダの資料を、前に' + (project ? `「${project}」` : shelf) + 'に保管しています' };
+    }
+    // ②言葉で当てる
+    // 「フロー」「ガイド」のようなどこにでも出る言葉は使わない。題名との重なりは、言葉が2つ以上重なった時だけ数える
+    const STOP = new Set(['資料', '提案', '検討', '会議', '作成', '確認', '相談', '一覧', '比較', '方針', '見込', '見込み', '実績', '予想', '案内', '進行中', '関連', '使い方', '作業指示書', 'フロー', 'ガイド', 'シート', 'データ', 'レポート', 'ひな形', 'html']);
+    const words = s => new Set((String(s).match(/\d+周年|[一-龠々]{2,}|[ァ-ヶー]{3,}|[A-Za-z]{3,}/g) || []).filter(w => !STOP.has(w)));
+    const mine = words(x.title + ' ' + x.sub);
+    if (!mine.size) return null;
+    const score = new Map();
+    for (const d of live.filter(d => d.shelf === 'プロジェクト')) {
+      const pw = words(d.project), tw = words(d.title);
+      let s = 0, th = 0, tn = 0;
+      for (const w of mine) { if (pw.has(w) || d.project.includes(w)) s += 3 * w.length; else if (tw.has(w)) { th += w.length; tn++; } }
+      if (tn >= 2) s += th;
+      if (s) score.set(d.project, Math.max(score.get(d.project) || 0, s));
+    }
+    let top = null;
+    for (const [p, s] of score) if (!top || s > top.s) top = { p, s };
+    return top && top.s >= 3 ? { shelf: 'プロジェクト', project: top.p, why: `名前から「${top.p}」と見当をつけました` } : null;
   },
   done(x) { this.items = this.items.filter(y => y.itemId !== x.itemId); this.pick = null; this.picked = null; goBack(); },
 
