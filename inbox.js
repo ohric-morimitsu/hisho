@@ -134,7 +134,7 @@ const Inbox = {
       <div class="ibtns"><button class="chip" data-iact="search">${this.busy ? '探しています…' : '↻ 今すぐ探す'}</button><button class="chip" data-iact="browse">＋ 資料を足す</button></div>
       ${this.err ? `<div class="banner">${esc(this.err)}</div>` : ''}
       <div class="list">${this.items.slice(0, 8).map(x => `<button class="rec doc inew" data-inew="${esc(x.id)}"><div class="d"><span class="tag newtag">新着</span> ${esc(x.title)}</div>
-        <div class="lead">${fmtDay(x.day)} ・ ${esc(x.label)}${x.sub ? ' / ' + esc(x.sub) : ''}</div>${(g => g ? `<div class="lead">→ ${esc(g.project || g.shelf)}</div>` : '')(this.guess(x))}</button>`).join('')
+        <div class="lead">${fmtDay(x.day)} ・ ${esc(x.label)}${x.sub ? ' / ' + esc(x.sub) : ''}</div>${(g => g ? `<div class="lead">→ ${esc(g.project || g.shelf)}${g.isNew ? '(新しく作る)' : ''}</div>` : '')(this.guess(x))}</button>`).join('')
         || `<div class="empty" style="padding:12px 0;font-size:14px">${this.searched ? `最近${INBOX_DAYS}日の新しいHTMLはありません` : '探しています…'}</div>`}</div>
       ${n ? `<div class="foot" style="margin-top:6px">${n > 8 ? `ほかに${n - 8}件。保管か見送りをすると次が出ます。` : ''}横にすべらせると見送ります(見送った資料は「過去の記録」で見られます)</div>` : ''}`;
   },
@@ -145,7 +145,7 @@ const Inbox = {
     const projs = [...new Set(S.docs.filter(d => d.shelf === 'プロジェクト' && d.state === '進行中').map(d => d.project).filter(Boolean))];
     // 見当がつけば、そのプロジェクトを選んでおく(つかなければ何も選ばない)
     const g = this.guess(x);
-    if (g && g.shelf === 'プロジェクト' && !projs.includes(g.project)) projs.unshift(g.project);
+    if (g && g.shelf === 'プロジェクト' && !g.isNew && !projs.includes(g.project)) projs.unshift(g.project); // 新しい名前は下の入れる欄に出す
     const P = this.pick || (this.pick = { project: g && g.shelf === 'プロジェクト' ? g.project : '' });
     const mainOf = v => (g ? g.shelf === v : v === 'プロジェクト') ? ' main' : '';
     return `<button class="back" data-act="docback">‹ ${this.backLabel()}</button>
@@ -228,7 +228,7 @@ const Inbox = {
   // 保管先の見当(2026-12-02 追加)。{ shelf, project, why } か null
   // ①同じフォルダ(場所のいちばん上より下で、いちばん深く重なるもの)の資料が棚にあれば、その棚・プロジェクト
   // ②なければ、ファイル名・フォルダ名の言葉が、進行中のプロジェクトの名前や中の資料の題名と重なるもの
-  // 当たらなければ null(本人が選ぶ)
+  // ③当たらなければ、フォルダ名を新しいプロジェクト名として入れておく(isNew。v19)。フォルダが無ければ null(本人が選ぶ)
   guess(x) {
     if (!x) return null;
     const P = this.place(x.src);
@@ -257,7 +257,6 @@ const Inbox = {
     const STOP = new Set(['資料', '提案', '検討', '会議', '作成', '確認', '相談', '一覧', '比較', '方針', '見込', '見込み', '実績', '予想', '案内', '進行中', '関連', '使い方', '作業指示書', 'フロー', 'ガイド', 'シート', 'データ', 'レポート', 'ひな形', 'html']);
     const words = s => new Set((String(s).match(/\d+周年|[一-龠々]{2,}|[ァ-ヶー]{3,}|[A-Za-z]{3,}/g) || []).filter(w => !STOP.has(w)));
     const mine = words(x.title + ' ' + x.sub);
-    if (!mine.size) return null;
     const score = new Map();
     for (const d of live.filter(d => d.shelf === 'プロジェクト')) {
       const pw = words(d.project), tw = words(d.title);
@@ -268,7 +267,11 @@ const Inbox = {
     }
     let top = null;
     for (const [p, s] of score) if (!top || s > top.s) top = { p, s };
-    return top && top.s >= 3 ? { shelf: 'プロジェクト', project: top.p, why: `名前から「${top.p}」と見当をつけました` } : null;
+    if (top && top.s >= 3) return { shelf: 'プロジェクト', project: top.p, why: `名前から「${top.p}」と見当をつけました` };
+    // ③当たらなければ、いちばん上のフォルダ名(日付・番号を外したもの)を新しいプロジェクト名として入れておく(v19)
+    const top1 = (x.sub || '').split('/')[0];
+    const nm = top1.replace(/^20\d{6}_?/, '').replace(/^\d+[.．]\s*/, '').replace(/[（(][^）)]*[）)]/g, '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+    return nm ? { shelf: 'プロジェクト', project: nm, isNew: true, why: `フォルダ名から新しいプロジェクト名「${nm}」を入れました` } : null;
   },
   done(x) { this.items = this.items.filter(y => y.itemId !== x.itemId); this.pick = null; this.picked = null; goBack(); },
 
