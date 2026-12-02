@@ -19,7 +19,7 @@ const INBOX_PLACES = {
 const INBOX_DAYS = 30;
 
 const Inbox = {
-  items: [], skips: new Set(), searched: false, busy: false, err: '', dirs: {}, P: null,
+  items: [], skips: new Set(), skipRows: [], searched: false, busy: false, err: '', dirs: {}, P: null,
   // 探す場所の一覧(ドライブの番号まで決まったもの)
   async places() {
     if (this.P) return this.P;
@@ -39,6 +39,8 @@ const Inbox = {
   has() { return DEMO || !!(INBOX_PLACES[ls.get('me')] || []).length; },
   place(key) { return (this.P || []).find(p => p.key === key); },
   find(id) { return this.items.find(x => x.id === id) || (this.picked && this.picked.id === id ? this.picked : null); },
+  // 新着の資料を開く画面の戻り先の名前(過去の記録から見送った資料を開いた時は「過去の記録」)
+  backLabel() { return S.tab === 'past' ? '過去の記録' : '資料'; },
   // 棚に入っているもの・見送ったものか
   known(x) {
     if (this.skips.has(x.itemId)) return true;
@@ -134,20 +136,20 @@ const Inbox = {
       <div class="list">${this.items.slice(0, 8).map(x => `<button class="rec doc inew" data-inew="${esc(x.id)}"><div class="d"><span class="tag newtag">新着</span> ${esc(x.title)}</div>
         <div class="lead">${fmtDay(x.day)} ・ ${esc(x.label)}${x.sub ? ' / ' + esc(x.sub) : ''}</div>${(g => g ? `<div class="lead">→ ${esc(g.project || g.shelf)}</div>` : '')(this.guess(x))}</button>`).join('')
         || `<div class="empty" style="padding:12px 0;font-size:14px">${this.searched ? `最近${INBOX_DAYS}日の新しいHTMLはありません` : '探しています…'}</div>`}</div>
-      ${n > 8 ? `<div class="foot" style="margin-top:6px">ほかに${n - 8}件。保管か見送りをすると次が出ます</div>` : ''}`;
+      ${n ? `<div class="foot" style="margin-top:6px">${n > 8 ? `ほかに${n - 8}件。保管か見送りをすると次が出ます。` : ''}横にすべらせると見送ります(見送った資料は「過去の記録」で見られます)</div>` : ''}`;
   },
   // 新着・手動で選んだ資料を開いた画面:中身+保管の選び方
   viewHtml(id) {
     const x = this.find(id);
-    if (!x) return `<button class="back" data-act="docback">‹ 資料</button>${emptyHtml('この資料は見つかりませんでした')}`;
+    if (!x) return `<button class="back" data-act="docback">‹ ${this.backLabel()}</button>${emptyHtml('この資料は見つかりませんでした')}`;
     const projs = [...new Set(S.docs.filter(d => d.shelf === 'プロジェクト' && d.state === '進行中').map(d => d.project).filter(Boolean))];
     // 見当がつけば、そのプロジェクトを選んでおく(つかなければ何も選ばない)
     const g = this.guess(x);
     if (g && g.shelf === 'プロジェクト' && !projs.includes(g.project)) projs.unshift(g.project);
     const P = this.pick || (this.pick = { project: g && g.shelf === 'プロジェクト' ? g.project : '' });
     const mainOf = v => (g ? g.shelf === v : v === 'プロジェクト') ? ' main' : '';
-    return `<button class="back" data-act="docback">‹ 資料</button>
-      <div class="hero"><div class="d">${fmtDay(x.day)} ・ 新着</div><div class="lead">${esc(x.title)}</div></div>
+    return `<button class="back" data-act="docback">‹ ${this.backLabel()}</button>
+      <div class="hero"><div class="d">${x.day ? fmtDay(x.day) + ' ・ ' : ''}${x.skipped ? '見送った資料' : '新着'}</div><div class="lead">${esc(x.title)}</div></div>
       <h2 class="sec">どこに保管しますか</h2>
       <div class="box">
         ${g ? `<div class="foot" style="margin:0 0 8px">${esc(g.why)}。違えば選び直してください</div>` : ''}
@@ -156,10 +158,10 @@ const Inbox = {
           <input id="iNewProj" placeholder="新しいプロジェクト名(なくてもよい)" autocomplete="off" style="margin-top:8px" value="${projs.includes(P.project) ? '' : esc(P.project)}"></div>
         <button class="btn${mainOf('プロジェクト')} ibtn" data-iact="keep" data-v="プロジェクト">このプロジェクトに保管</button>
         <div class="row"><button class="btn${mainOf('週報')}" data-iact="keep" data-v="週報">週報に保管</button><button class="btn${mainOf('月報')}" data-iact="keep" data-v="月報">月報に保管</button></div>
-        <button class="btn ibtn skipbtn" data-iact="skip">見送る(新着に出さない)</button>
+        ${x.skipped ? '<div class="foot" style="margin-top:8px">見送った資料です。保管すると棚に入ります</div>' : '<button class="btn ibtn skipbtn" data-iact="skip">見送る(新着に出さない)</button>'}
       </div>
       <h2 class="sec">資料</h2><div class="viewer" id="viewer"><div class="empty">資料を開いています…</div></div>
-      <div class="foot">置き場所:${esc(x.place)}</div>`;
+      ${x.place ? `<div class="foot">置き場所:${esc(x.place)}</div>` : ''}`;
   },
   async keep(x, shelf) {
     let project = '';
@@ -177,10 +179,46 @@ const Inbox = {
       toast('保管できませんでした。' + (e.message || ''));
     }
   },
+  // 見送りの印の行を足す(v18 から見送った日も残す。過去の記録の「見送った資料」に出す)
+  async saveSkip(x) {
+    const row = { title: '見送り:' + x.name, shelf: 'その他', state: '進行中', day: today(), driveId: x.driveId, itemId: x.itemId, place: '#skip:' + x.itemId };
+    const id = DEMO ? 'k' + Date.now() : await Graph.addDoc(row);
+    this.skips.add(x.itemId);
+    this.skipRows.unshift({ ...row, id });
+  },
+  // 新着を横にすべらせて見送る(v18)。5秒の間は「戻す」で取り消せる(取り消せるように、印の行は5秒たってから足す)
+  swipeSkip(id) {
+    const x = this.items.find(y => y.id === id);
+    if (!x) return;
+    const i = this.items.indexOf(x);
+    this.items.splice(i, 1);
+    if (S.tab === 'docs' && !S.docView) render();
+    let undone = false;
+    toast('見送りました', () => { undone = true; this.items.splice(Math.min(i, this.items.length), 0, x); if (S.tab === 'docs' && !S.docView) render(); });
+    setTimeout(async () => {
+      if (undone) return;
+      try { await this.saveSkip(x); } catch (e) {
+        this.items.splice(Math.min(i, this.items.length), 0, x);
+        if (S.tab === 'docs' && !S.docView) render();
+        if (!(e instanceof NeedLogin)) toast('見送りにできませんでした。' + (e.message || ''));
+      }
+    }, 5200);
+  },
+  // 過去の記録の「見送った資料」から開く時の形
+  fromSkip(r) {
+    const name = String(r.title || '').replace(/^見送り:/, '');
+    return { id: 's:' + r.itemId, itemId: r.itemId, driveId: r.driveId, src: '', rel: name, name, place: '', title: name.replace(/\.html?$/i, '').replace(/^20\d{6}_/, '').replace(/_/g, ' '), folder: '', sub: '', label: '見送り', day: r.day || '', skipped: true };
+  },
+  skipListHtml() {
+    const kept = new Set(S.docs.map(d => d.itemId).filter(Boolean));
+    const rs = this.skipRows.filter(r => r.itemId && !kept.has(r.itemId));
+    if (!rs.length) return '';
+    return `<button class="toggle" data-act="showskips">${S.showSkips ? '▾' : '▸'} 見送った資料(${rs.length})</button>
+      ${S.showSkips ? `<div class="list">${rs.map(r => { const x = this.fromSkip(r); return `<button class="rec doc" data-iskip="${esc(r.itemId)}"><div class="d">${esc(x.title)}</div><div class="lead">${x.day ? fmtDay(x.day) + ' に見送り' : '見送り'}</div></button>`; }).join('')}</div>` : ''}`;
+  },
   async skip(x) {
     try {
-      if (!DEMO) await Graph.addDoc({ title: '見送り:' + x.name, shelf: 'その他', state: '進行中', driveId: x.driveId, itemId: x.itemId, place: '#skip:' + x.itemId });
-      this.skips.add(x.itemId);
+      await this.saveSkip(x);
       this.done(x); toast('見送りました。新着には出しません');
     } catch (e) {
       if (e instanceof NeedLogin) return renderSignin('もう一度サインインしてください');
@@ -299,8 +337,49 @@ const Inbox = {
   },
 };
 
+// 新着を横にすべらせて見送る(v18)。縦に動かした時は画面のスクロールのまま
+const Swipe = { s: null };
+document.addEventListener('pointerdown', e => {
+  const el = e.target.closest('.inew');
+  Swipe.s = el ? { el, id: el.dataset.inew, x: e.clientX, y: e.clientY, dx: 0, on: false } : null;
+});
+document.addEventListener('pointermove', e => {
+  const s = Swipe.s; if (!s) return;
+  const dx = e.clientX - s.x, dy = e.clientY - s.y;
+  if (!s.on) {
+    if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) { Swipe.s = null; return; }
+    if (Math.abs(dx) < 12) return;
+    s.on = true; s.el.style.transition = '';
+  }
+  s.dx = dx;
+  s.el.style.transform = `translateX(${dx}px)`;
+  s.el.style.opacity = String(Math.max(0.3, 1 - Math.abs(dx) / s.el.offsetWidth));
+});
+const swipeEnd = () => {
+  const s = Swipe.s; Swipe.s = null;
+  if (!s || !s.on) return;
+  Inbox.swipedAt = Date.now(); // すべらせた後の「押した」で資料を開かない
+  if (Math.abs(s.dx) > s.el.offsetWidth * 0.35) {
+    s.el.style.transition = 'transform .18s, opacity .18s';
+    s.el.style.transform = `translateX(${Math.sign(s.dx) * s.el.offsetWidth}px)`; s.el.style.opacity = '0';
+    setTimeout(() => Inbox.swipeSkip(s.id), 180);
+  } else {
+    s.el.style.transition = 'transform .18s, opacity .18s'; s.el.style.transform = ''; s.el.style.opacity = '';
+  }
+};
+document.addEventListener('pointerup', swipeEnd);
+document.addEventListener('pointercancel', swipeEnd);
+
 document.addEventListener('click', e => {
+  const sk = e.target.closest('[data-iskip]');
+  if (sk) {
+    const r = Inbox.skipRows.find(y => y.itemId === sk.dataset.iskip);
+    if (!r) return;
+    Inbox.picked = Inbox.fromSkip(r);
+    enterSub(); Inbox.pick = null; S.docView = { n: Inbox.picked.id, back: S.docView }; render(); return scrollTo(0, 0);
+  }
   const nw = e.target.closest('[data-inew]');
+  if (nw && Date.now() - (Inbox.swipedAt || 0) < 400) return;
   if (nw) { enterSub(); Inbox.pick = null; S.docView = { n: nw.dataset.inew, back: S.docView }; render(); return scrollTo(0, 0); }
   const dir = e.target.closest('[data-idir]');
   if (dir) { enterSub(); S.docView = { b: dir.dataset.idir, back: S.docView }; render(); return scrollTo(0, 0); }

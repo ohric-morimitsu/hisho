@@ -227,6 +227,7 @@ const Graph = {
     const skips = rows.filter(x => x.place.startsWith('#skip:')).map(x => x.place.slice(6));
     const docs = [...rows.filter(x => x.place !== STATE_MARK && !x.place.startsWith('#skip:') && !inFile.has(x.place)), ...fileDocs];
     Inbox.skips = new Set(skips);
+    Inbox.skipRows = rows.filter(x => x.place.startsWith('#skip:')).sort(byDay); // 過去の記録の「見送った資料」(v18)
     // アプリで「終了にする/戻す」を押したプロジェクトは、その記録を優先する
     const st = new Map(stateRows.map(x => [x.project, x]));
     docs.forEach(x => { const s = st.get(x.project); if (s && x.shelf === 'プロジェクト') x.state = s.state; });
@@ -515,12 +516,13 @@ function renderPast() {
     if (r) return `<button class="back" data-act="pastback">‹ 過去の記録</button>${recBody(r, false)}`;
   }
   const rs = recsSorted();
-  if (!rs.length) return emptyHtml('まだ記録がありません');
+  if (!rs.length) return emptyHtml('まだ記録がありません') + Inbox.skipListHtml();
   return `<h2 class="sec">過去の記録 <span class="n">${rs.length}</span></h2><div class="list">${rs.map(r => `
     <button class="rec" data-rec="${esc(r.id)}"><div class="d">${r.day ? fmtDay(r.day) : esc(r.title)}</div>
       <div class="lead">${esc(r.Lead)}</div>
       <div class="nums"><span>やること<b>${r.NTodo ?? '–'}</b></span><span>予定<b>${r.NSched ?? '–'}</b></span><span>未返信<b>${r.NMail ?? '–'}</b></span><span>判断・確認<b>${r.NCheck ?? '–'}</b></span></div>
-    </button>`).join('')}</div>`;
+    </button>`).join('')}</div>
+    ${Inbox.skipListHtml()}`;
 }
 
 // ---------- 資料の棚 ----------
@@ -735,9 +737,11 @@ function render() {
   $('#back').hidden = !sub; $('.brand').hidden = sub;
   if (!S.loaded) { $('#main').innerHTML = '<div class="empty">読み込み中…</div>'; return; }
   if (S.tab === 'today') S.tab = 'todo'; // 「今日のまとめ」タブは「今日」に入れた(v16)
-  $('#main').innerHTML = S.tab === 'todo' ? (S.talk ? renderTalk() : renderTodo()) : S.tab === 'docs' ? renderDocs() : S.tab === 'meet' ? Meet.render() : renderPast();
-  if (S.tab === 'docs' && S.docView && S.docView.d) showDoc(S.docView.d);
-  if (S.tab === 'docs' && S.docView && S.docView.n && Inbox.find(S.docView.n)) showDoc(S.docView.n, Inbox.find(S.docView.n));
+  // 過去の記録から見送った資料を開いた時は、資料の画面をそのまま使う(v18)
+  const docsLike = S.tab === 'docs' || (S.tab === 'past' && S.docView);
+  $('#main').innerHTML = S.tab === 'todo' ? (S.talk ? renderTalk() : renderTodo()) : docsLike ? renderDocs() : S.tab === 'meet' ? Meet.render() : renderPast();
+  if (docsLike && S.docView && S.docView.d) showDoc(S.docView.d);
+  if (docsLike && S.docView && S.docView.n && Inbox.find(S.docView.n)) showDoc(S.docView.n, Inbox.find(S.docView.n));
 }
 
 function renderSignin(msg) {
@@ -899,6 +903,7 @@ document.addEventListener('click', e => {
     case 'pastback': return goBack();
     case 'docback': return goBack();
     case 'showended': S.showEnded = !S.showEnded; return render();
+    case 'showskips': S.showSkips = !S.showSkips; return render();
     case 'endproj': return setProject(S.docView.p, '終了');
     case 'reopen': return setProject(S.docView.p, '進行中');
     case 'talk': return startTalk();
