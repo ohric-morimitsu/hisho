@@ -1,6 +1,6 @@
 // 秘書アプリの画面ファイルだけを手元に置く(データ=リストの中身は置かない)
-const C = 'hisho-v19';
-const SHELL = ['./', './index.html', './app.js?v=19', './meeting.js?v=19', './insight.js?v=19', './inbox.js?v=19', './manifest.webmanifest', './icon.svg'];
+const C = 'hisho-v20';
+const SHELL = ['./', './index.html', './app.js?v=20', './meeting.js?v=20', './insight.js?v=20', './inbox.js?v=20', './manifest.webmanifest', './icon.svg'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(C).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== C).map(k => caches.delete(k)))));

@@ -12,7 +12,8 @@
 
 const INBOX_PLACES = {
   'morimitsu@ohric.jp': [
-    { key: 'ai', label: 'AI作成資料', own: true, base: 'デスクトップ/', root: '99.森光専用（非公開）/12.AI作成資料', prefix: '', skip: ['アプリ/'] },
+    // skipRe:すぐ下のフォルダ名がこれに当たるものは新着に出さない(月報は資料タブの「月報」に並ぶので。2026-12-02 v20 本人の依頼)
+    { key: 'ai', label: 'AI作成資料', own: true, base: 'デスクトップ/', root: '99.森光専用（非公開）/12.AI作成資料', prefix: '', skip: ['アプリ/'], skipRe: /月報/ },
     { key: 'kyo', label: '共通フォルダ', base: null, root: '01_秘書/森光', prefix: 'オーリックAI_共通/', skip: ['秘書ToDo連携/'] },
   ],
 };
@@ -90,6 +91,8 @@ const Inbox = {
       if (!rel || !rel.startsWith(P.root + '/')) continue;
       // アプリの画面ファイルなど、資料ではない場所は出さない
       if (P.skip.some(s => rel.startsWith(P.root + '/' + s))) continue;
+      const top = rel.slice(P.root.length + 1).split('/');
+      if (P.skipRe && top.length > 1 && P.skipRe.test(top[0])) continue;
       out.push(this.fromItem(it, rel, P));
     }
     return out;
