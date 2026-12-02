@@ -1,84 +1,122 @@
 'use strict';
-// 資料タブの「新着(自動)」と「資料を足す(手動)」(2026-12-01 追加)
-// 共通フォルダの 01_秘書/森光/ の中(下のフォルダも含む)から、最近30日に作った・直した .html を探して並べる。
+// 資料タブの「新着(自動)」と「資料を足す(手動)」(2026-12-01 追加、12-02 探す場所を複数に)
+// 決めた場所(下のフォルダも含む)から、最近30日に作った・直した .html を探して並べる。
 // 開いて中身を見て、「プロジェクトに保管」「週報・月報に保管」「見送る」を選ぶ。
 // 保管・見送りはリスト「秘書の資料」に1行足す(見送りは Place='#skip:'+itemId の印の行で、棚には出さない)。
-// 探すのは共通フォルダの自分の個人フォルダだけ。99.森光専用など財務を含む場所は入れない(広げるかは本人があとで決める)。
+// 探す場所は人ごとに決める。自分のOneDriveの場所(own:true)は、サインインした本人にしか見えない。
+//   森光:①自分のOneDriveの「99.森光専用（非公開）/12.AI作成資料」(AIで作った資料の固定の置き場所。2026-12-02 本人が整理)
+//        ②共通フォルダの 01_秘書/森光(共通フォルダに置いたもの)
+//   99.森光専用 のほかの番号フォルダ(財務・給与など)は探さない。
 // app.js より先に読み込む。中の関数は app.js の道具を、呼ばれた時に使う。
 
-const INBOX_ROOT = { 'morimitsu@ohric.jp': '01_秘書/森光' }; // 共通フォルダの中の、探す場所(人ごと)
+const INBOX_PLACES = {
+  'morimitsu@ohric.jp': [
+    { key: 'ai', label: 'AI作成資料', own: true, base: 'デスクトップ/', root: '99.森光専用（非公開）/12.AI作成資料', prefix: '', skip: ['アプリ/'] },
+    { key: 'kyo', label: '共通フォルダ', base: null, root: '01_秘書/森光', prefix: 'オーリックAI_共通/', skip: ['秘書ToDo連携/'] },
+  ],
+};
 const INBOX_DAYS = 30;
 
 const Inbox = {
-  items: [], skips: new Set(), searched: false, busy: false, err: '', dirs: {},
-  root() { return INBOX_ROOT[ls.get('me')] || (DEMO ? '01_秘書/見本' : null); },
-  sh() { return CFG.shelf && CFG.shelf[ls.get('me')]; },
+  items: [], skips: new Set(), searched: false, busy: false, err: '', dirs: {}, P: null,
+  // 探す場所の一覧(ドライブの番号まで決まったもの)
+  async places() {
+    if (this.P) return this.P;
+    if (DEMO) return (this.P = [{ key: 'demo', label: '見本', base: '', root: '01_秘書/見本', prefix: 'オーリックAI_共通/', skip: [], drive: 'demo' }]);
+    const defs = INBOX_PLACES[ls.get('me')] || [];
+    const sh = CFG.shelf && CFG.shelf[ls.get('me')];
+    const out = [];
+    let own = null;
+    for (const d of defs) {
+      if (d.own) {
+        if (!own) own = (await Graph.g(`/sites/${CFG.spHost}:${Auth.sitePath()}:/drive?$select=id`)).id;
+        out.push({ ...d, drive: own });
+      } else if (sh) out.push({ ...d, base: sh.base, drive: sh.drive });
+    }
+    return (this.P = out);
+  },
+  has() { return DEMO || !!(INBOX_PLACES[ls.get('me')] || []).length; },
+  place(key) { return (this.P || []).find(p => p.key === key); },
   find(id) { return this.items.find(x => x.id === id) || (this.picked && this.picked.id === id ? this.picked : null); },
   // 棚に入っているもの・見送ったものか
   known(x) {
     if (this.skips.has(x.itemId)) return true;
-    return S.docs.some(d => (d.itemId && d.itemId === x.itemId) || d.place === 'オーリックAI_共通/' + x.rel);
+    // 棚にフォルダごと登録したもの(場所が「/」で終わる)は、その中の資料も棚にあるものとする
+    return S.docs.some(d => (d.itemId && d.itemId === x.itemId) || d.place === x.place || (d.place.endsWith('/') && x.place.startsWith(d.place)));
   },
-  // Graph の driveItem → 画面で使う形
-  fromItem(it, rel) {
+  // Graph の driveItem → 画面で使う形(rel は場所の base からの道のり)
+  fromItem(it, rel, P) {
     const name = it.name;
     const m = name.match(/(20\d{6})/);
     const day = m ? `${m[1].slice(0, 4)}-${m[1].slice(4, 6)}-${m[1].slice(6, 8)}` : jstDay(new Date(it.lastModifiedDateTime).getTime());
+    const folder = rel.split('/').slice(0, -1).join('/');
     return {
-      id: 'n:' + it.id, itemId: it.id, driveId: (this.sh() || {}).drive || 'demo', rel, name,
+      id: 'n:' + it.id, itemId: it.id, driveId: P.drive, src: P.key, rel, name, place: P.prefix + rel,
       title: name.replace(/\.html?$/i, '').replace(/^20\d{6}_/, '').replace(/_/g, ' '),
-      folder: rel.split('/').slice(0, -1).join('/'), day, mod: it.lastModifiedDateTime,
+      folder, sub: folder.slice(P.root.length).replace(/^\//, ''), label: P.label,
+      day, mod: it.lastModifiedDateTime,
     };
   },
-  relOf(it) {
-    // parentReference.path は「/drive/root:/デスクトップ/オーリックAI_共通/01_秘書/森光/…」の形
+  relOf(it, P) {
+    // parentReference.path は「/drive/root:/デスクトップ/…」の形
     const p = it.parentReference && it.parentReference.path;
     if (!p) return null;
     const full = decodeURIComponent(p.replace(/^\/drives?(\/[^/]+)?\/root:\/?/, ''));
-    const base = (this.sh() || {}).base || '';
-    return (full.startsWith(base) ? full.slice(base.length) : full).replace(/^\/+/, '') + '/' + it.name;
+    return (full.startsWith(P.base) ? full.slice(P.base.length) : full).replace(/^\/+/, '') + '/' + it.name;
+  },
+  // 1つの場所を探す
+  async searchPlace(P, since) {
+    let url = `/drives/${P.drive}/root:/${encPath(P.base + P.root)}:/search(q='html')?$top=200&$select=id,name,file,lastModifiedDateTime,parentReference`;
+    const raw = [];
+    for (let i = 0; url && i < 5; i++) { const j = await Graph.g(url); raw.push(...j.value); url = j['@odata.nextLink']; }
+    const hits = raw.filter(it => it.file && /\.html?$/i.test(it.name) && new Date(it.lastModifiedDateTime).getTime() >= since).slice(0, 200);
+    // 検索結果にはフォルダの場所が付かないことが多い(本物のOneDriveでは全件なし)。20件ずつまとめて聞き直す
+    const rels = new Map(hits.map(it => [it.id, this.relOf(it, P)]));
+    const need = hits.filter(it => !rels.get(it.id));
+    const chunks = [];
+    for (let i = 0; i < need.length; i += 20) chunks.push(need.slice(i, i + 20));
+    await Promise.all(chunks.map(async ch => {
+      try {
+        const b = await Graph.g('/$batch', { method: 'POST', body: JSON.stringify({ requests: ch.map((it, k) => ({ id: String(k), method: 'GET', url: `/drives/${P.drive}/items/${it.id}?$select=id,name,parentReference` })) }) });
+        (b.responses || []).forEach(r => { if (r.status === 200 && r.body) rels.set(r.body.id, this.relOf(r.body, P)); });
+      } catch (e) { if (e instanceof NeedLogin) throw e; }
+    }));
+    const out = [];
+    for (const it of hits) {
+      const rel = rels.get(it.id);
+      if (!rel || !rel.startsWith(P.root + '/')) continue;
+      // アプリの画面ファイルなど、資料ではない場所は出さない
+      if (P.skip.some(s => rel.startsWith(P.root + '/' + s))) continue;
+      out.push(this.fromItem(it, rel, P));
+    }
+    return out;
   },
   // 新着を探す(アプリを開いた時と「今すぐ探す」)
   async search() {
-    const root = this.root();
-    if (!root) return;
+    if (!this.has()) return;
     this.busy = true; this.err = '';
     if (S.tab === 'docs' && !S.docView) render();
     try {
       const since = Date.now() - INBOX_DAYS * 864e5;
+      const Ps = await this.places();
       let found = [];
-      if (DEMO) found = this.demo();
-      else {
-        const sh = this.sh();
-        let url = `/drives/${sh.drive}/root:/${encPath(sh.base + root)}:/search(q='html')?$top=200&$select=id,name,file,lastModifiedDateTime,parentReference`;
-        const raw = [];
-        for (let i = 0; url && i < 5; i++) { const j = await Graph.g(url); raw.push(...j.value); url = j['@odata.nextLink']; }
-        const hits = raw.filter(it => it.file && /\.html?$/i.test(it.name) && new Date(it.lastModifiedDateTime).getTime() >= since).slice(0, 200);
-        // 検索結果にはフォルダの場所が付かないことが多い(本物のOneDriveでは全件なし)。20件ずつまとめて聞き直す
-        const rels = new Map(hits.map(it => [it.id, this.relOf(it)]));
-        const need = hits.filter(it => !rels.get(it.id));
-        const chunks = [];
-        for (let i = 0; i < need.length; i += 20) chunks.push(need.slice(i, i + 20));
-        await Promise.all(chunks.map(async ch => {
-          try {
-            const b = await Graph.g('/$batch', { method: 'POST', body: JSON.stringify({ requests: ch.map((it, k) => ({ id: String(k), method: 'GET', url: `/drives/${sh.drive}/items/${it.id}?$select=id,name,parentReference` })) }) });
-            (b.responses || []).forEach(r => { if (r.status === 200 && r.body) rels.set(r.body.id, this.relOf(r.body)); });
-          } catch (e) { if (e instanceof NeedLogin) throw e; }
-        }));
-        for (const it of hits) {
-          const rel = rels.get(it.id);
-          // 秘書アプリそのものの画面ファイルは資料ではないので出さない
-          if (rel && rel.startsWith(root + '/') && !rel.startsWith(root + '/秘書ToDo連携/')) found.push(this.fromItem(it, rel));
-        }
-      }
+      const errs = [];
+      if (DEMO) found = this.demo(Ps[0]);
+      else await Promise.all(Ps.map(async P => {
+        try { found.push(...await this.searchPlace(P, since)); }
+        catch (e) { if (e instanceof NeedLogin) throw e; errs.push(`${P.label}を探せませんでした(${e.message || ''})`); }
+      }));
       // 過去版・重複の置き場(名前が _ で始まるフォルダ)は出さない。同じ名前で _v1・_v2 だけ違うものは新しい版だけ
+      // (フォルダを移すと更新日がそろうので、版の数字を先に比べ、同じなら更新日で決める)
+      const ver = x => +((x.name.match(/_v(\d+)\.html?$/i) || [])[1] || 1);
       const best = new Map();
       found.filter(x => !/\/_/.test('/' + x.folder)).forEach(x => {
-        const k = x.folder + '/' + x.name.replace(/_v\d+(?=\.html?$)/i, '');
+        const k = x.src + ':' + x.folder + '/' + x.name.replace(/_v\d+(?=\.html?$)/i, '');
         const o = best.get(k);
-        if (!o || (x.mod || '') > (o.mod || '')) best.set(k, x);
+        if (!o || ver(x) > ver(o) || (ver(x) === ver(o) && (x.mod || '') > (o.mod || ''))) best.set(k, x);
       });
       this.items = [...best.values()].filter(x => !this.known(x)).sort((a, b) => (b.mod || '').localeCompare(a.mod || ''));
+      this.err = errs.join(' / ');
       this.searched = true;
     } catch (e) {
       if (e instanceof NeedLogin) return;
@@ -87,13 +125,13 @@ const Inbox = {
     if (S.tab === 'docs') render();
   },
   listHtml() {
-    if (!this.root()) return '';
+    if (!this.has()) return '';
     const n = this.items.length;
     return `<h2 class="sec">新着(自動) <span class="n">${n}</span></h2>
       <div class="ibtns"><button class="chip" data-iact="search">${this.busy ? '探しています…' : '↻ 今すぐ探す'}</button><button class="chip" data-iact="browse">＋ 資料を足す</button></div>
       ${this.err ? `<div class="banner">${esc(this.err)}</div>` : ''}
       <div class="list">${this.items.slice(0, 8).map(x => `<button class="rec doc inew" data-inew="${esc(x.id)}"><div class="d"><span class="tag newtag">新着</span> ${esc(x.title)}</div>
-        <div class="lead">${fmtDay(x.day)} ・ ${esc(x.folder.replace(this.root(), '').replace(/^\//, '') || '(森光の直下)')}</div></button>`).join('')
+        <div class="lead">${fmtDay(x.day)} ・ ${esc(x.label)}${x.sub ? ' / ' + esc(x.sub) : ''}</div></button>`).join('')
         || `<div class="empty" style="padding:12px 0;font-size:14px">${this.searched ? `最近${INBOX_DAYS}日の新しいHTMLはありません` : '探しています…'}</div>`}</div>
       ${n > 8 ? `<div class="foot" style="margin-top:6px">ほかに${n - 8}件。保管か見送りをすると次が出ます</div>` : ''}`;
   },
@@ -115,7 +153,7 @@ const Inbox = {
         <button class="btn ibtn skipbtn" data-iact="skip">見送る(新着に出さない)</button>
       </div>
       <h2 class="sec">資料</h2><div class="viewer" id="viewer"><div class="empty">資料を開いています…</div></div>
-      <div class="foot">置き場所:オーリックAI_共通/${esc(x.rel)}</div>`;
+      <div class="foot">置き場所:${esc(x.place)}</div>`;
   },
   async keep(x, shelf) {
     let project = '';
@@ -123,7 +161,7 @@ const Inbox = {
       project = ($('#iNewProj').value || '').trim() || (this.pick && this.pick.project) || '';
       if (!project) return toast('プロジェクト名を選ぶか入れてください');
     }
-    const d = { title: x.title, shelf, project, state: '進行中', day: x.day, driveId: x.driveId, itemId: x.itemId, place: 'オーリックAI_共通/' + x.rel };
+    const d = { title: x.title, shelf, project, state: '進行中', day: x.day, driveId: x.driveId, itemId: x.itemId, place: x.place };
     try {
       const id = DEMO ? 'd' + Date.now() : await Graph.addDoc(d);
       S.docs.push({ id, ...d, points: '', think: '' });
@@ -145,50 +183,56 @@ const Inbox = {
   },
   done(x) { this.items = this.items.filter(y => y.itemId !== x.itemId); this.pick = null; this.picked = null; goBack(); },
 
-  // 資料を足す:フォルダをたどって HTML を1つ選ぶ
-  browseHtml(rel) {
-    const root = this.root();
-    if (!rel.startsWith(root)) rel = root;
-    const d = this.dirs[rel];
-    if (!d) { if (d === undefined) this.list(rel); return `<button class="back" data-act="docback">‹ 戻る</button>${emptyHtml('フォルダを開いています…')}`; }
-    if (d.err) return `<button class="back" data-act="docback">‹ 戻る</button>${emptyHtml(esc(d.err))}`;
-    return `<button class="back" data-act="docback">‹ 戻る</button>
-      <div class="hero"><div class="d">資料を足す(HTMLを1つ選ぶ)</div><div class="lead">${esc(rel)}</div></div>
+  // 資料を足す:場所を選び、フォルダをたどって HTML を1つ選ぶ。b は「場所の key:道のり」('' は場所の一覧)
+  browseHtml(b) {
+    const back = `<button class="back" data-act="docback">‹ 戻る</button>`;
+    if (!b) {
+      if (!this.P) { this.places().then(() => { if (S.docView && S.docView.b === '') render(); }).catch(() => { }); return back + emptyHtml('開いています…'); }
+      return `${back}<div class="hero"><div class="d">資料を足す(HTMLを1つ選ぶ)</div><div class="lead">どこから選びますか</div></div>
+        <div class="list" style="margin-top:12px">${this.P.map(P => `<button class="rec doc" data-idir="${esc(P.key + ':' + P.root)}"><div class="d">📁 ${esc(P.label)}</div><div class="lead">${esc(P.prefix + P.root)}</div></button>`).join('')}</div>`;
+    }
+    const i = b.indexOf(':'); const P = this.place(b.slice(0, i)); let rel = b.slice(i + 1);
+    if (!P) return back + emptyHtml('場所が見つかりませんでした');
+    if (!rel.startsWith(P.root)) rel = P.root;
+    const d = this.dirs[b];
+    if (!d) { if (d === undefined) this.list(b, P, rel); return back + emptyHtml('フォルダを開いています…'); }
+    if (d.err) return back + emptyHtml(esc(d.err));
+    return `${back}
+      <div class="hero"><div class="d">資料を足す(HTMLを1つ選ぶ)・${esc(P.label)}</div><div class="lead">${esc(rel.slice(P.root.length).replace(/^\//, '') || '(いちばん上)')}</div></div>
       <div class="list" style="margin-top:12px">
-        ${d.folders.map(f => `<button class="rec doc" data-idir="${esc(rel + '/' + f.name)}"><div class="d">📁 ${esc(f.name)}</div></button>`).join('')}
+        ${d.folders.map(f => `<button class="rec doc" data-idir="${esc(P.key + ':' + rel + '/' + f.name)}"><div class="d">📁 ${esc(f.name)}</div></button>`).join('')}
         ${d.files.map(f => `<button class="rec doc" data-ifile="${esc(f.id)}"><div class="d">📄 ${esc(f.name)}</div><div class="lead">${jstDay(new Date(f.lastModifiedDateTime).getTime()).slice(5).replace('-', '/')} に更新</div></button>`).join('')}
         ${!d.folders.length && !d.files.length ? emptyHtml('このフォルダにはHTMLがありません') : ''}
       </div>`;
   },
-  async list(rel) {
-    if (this.dirs[rel] === null) return; // 開いている最中
-    this.dirs[rel] = null;
+  async list(b, P, rel) {
+    if (this.dirs[b] === null) return; // 開いている最中
+    this.dirs[b] = null;
     await null; // 画面を描いている途中で描き直さないように、ひと呼吸おく
     try {
       let kids;
       if (DEMO) kids = this.demoDir(rel);
       else {
-        const sh = this.sh();
         kids = [];
-        let url = `/drives/${sh.drive}/root:/${encPath(sh.base + rel)}:/children?$top=200&$select=id,name,folder,file,lastModifiedDateTime,parentReference`;
+        let url = `/drives/${P.drive}/root:/${encPath(P.base + rel)}:/children?$top=200&$select=id,name,folder,file,lastModifiedDateTime,parentReference`;
         while (url) { const j = await Graph.g(url); kids.push(...j.value); url = j['@odata.nextLink']; }
       }
-      this.dirs[rel] = {
-        folders: kids.filter(k => k.folder).sort((a, b) => a.name.localeCompare(b.name, 'ja')),
-        files: kids.filter(k => k.file && /\.html?$/i.test(k.name)).sort((a, b) => b.lastModifiedDateTime.localeCompare(a.lastModifiedDateTime)),
+      this.dirs[b] = {
+        folders: kids.filter(k => k.folder && !k.name.startsWith('_')).sort((a, c) => a.name.localeCompare(c.name, 'ja')),
+        files: kids.filter(k => k.file && /\.html?$/i.test(k.name)).sort((a, c) => c.lastModifiedDateTime.localeCompare(a.lastModifiedDateTime)),
       };
     } catch (e) {
       if (e instanceof NeedLogin) return;
-      this.dirs[rel] = { err: e.message || 'フォルダを開けませんでした' };
+      this.dirs[b] = { err: e.message || 'フォルダを開けませんでした' };
     }
-    if (S.docView && S.docView.b === rel) render();
+    if (S.docView && S.docView.b === b) render();
   },
 
   // 見本(?demo の時だけ)
-  demo() {
+  demo(P) {
     const t = n => new Date(Date.now() - n * 864e5).toISOString();
     const r = '01_秘書/見本';
-    const mk = (id, rel, n) => this.fromItem({ id, name: rel.split('/').pop(), lastModifiedDateTime: t(n) }, rel);
+    const mk = (id, rel, n) => this.fromItem({ id, name: rel.split('/').pop(), lastModifiedDateTime: t(n) }, rel, P);
     return [
       mk('x1', `${r}/研修の作り直し/20261130_研修資料_たたき台_v2.html`, 1),
       mk('x2', `${r}/研修の作り直し/20261130_研修資料_たたき台_v1.html`, 2),
@@ -211,10 +255,10 @@ document.addEventListener('click', e => {
   if (dir) { enterSub(); S.docView = { b: dir.dataset.idir, back: S.docView }; render(); return scrollTo(0, 0); }
   const fl = e.target.closest('[data-ifile]');
   if (fl) {
-    const rel = S.docView.b;
-    const it = (Inbox.dirs[rel].files || []).find(f => f.id === fl.dataset.ifile);
-    if (!it) return;
-    Inbox.picked = Inbox.fromItem(it, rel + '/' + it.name);
+    const b = S.docView.b; const i = b.indexOf(':'); const P = Inbox.place(b.slice(0, i)); const rel = b.slice(i + 1);
+    const it = ((Inbox.dirs[b] || {}).files || []).find(f => f.id === fl.dataset.ifile);
+    if (!it || !P) return;
+    Inbox.picked = Inbox.fromItem(it, rel + '/' + it.name, P);
     if (Inbox.known(Inbox.picked)) return toast('この資料は、もう棚にあるか見送り済みです');
     enterSub(); Inbox.pick = null; S.docView = { n: Inbox.picked.id, back: S.docView }; render(); return scrollTo(0, 0);
   }
@@ -225,7 +269,7 @@ document.addEventListener('click', e => {
   const x = S.docView && S.docView.n ? Inbox.find(S.docView.n) : null;
   switch (a.dataset.iact) {
     case 'search': if (!Inbox.busy) Inbox.search(); return;
-    case 'browse': enterSub(); S.docView = { b: Inbox.root(), back: S.docView }; render(); return scrollTo(0, 0);
+    case 'browse': enterSub(); S.docView = { b: '', back: S.docView }; render(); return scrollTo(0, 0);
     case 'keep': if (x) Inbox.keep(x, a.dataset.v); return;
     case 'skip': if (x) Inbox.skip(x); return;
   }
