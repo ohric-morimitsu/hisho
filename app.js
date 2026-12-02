@@ -141,7 +141,10 @@ const encPath = p => String(p).split('/').map(encodeURIComponent).join('/');
 const normShelf = (x, sh) => ({
   id: 'f:' + (x.path || x.title), title: x.title || '', shelf: SHELVES.includes(x.shelf) ? x.shelf : 'その他', project: x.project || '',
   state: x.state === '終了' ? '終了' : '進行中', day: x.day || null, points: x.points || '', think: x.think || '',
-  driveId: sh.drive, itemPath: sh.base + x.path, place: 'オーリックAI_共通/' + x.path,
+  // drive が "me" の資料は本人のOneDrive(一番上からの path。例:デスクトップ/99.森光専用（非公開）/12.AI作成資料/…)。2026-12-02 追加
+  ...(x.drive === 'me'
+    ? { driveId: 'me', itemPath: x.path, place: x.path.replace(/^デスクトップ\//, '') }
+    : { driveId: sh.drive, itemPath: sh.base + x.path, place: 'オーリックAI_共通/' + x.path }),
 });
 
 const Graph = {
@@ -252,9 +255,15 @@ const Graph = {
     }
   },
   // 資料の中身(OneDriveのHTML)を読む。サインインした本人が開ける資料だけが読める
+  // 本人のOneDriveのドライブ番号(/me/drive はこのアプリの許可では読めないので、本人のサイトから引く)
+  async ownDrive() {
+    if (!this._own) this._own = (await this.g(`/sites/${CFG.spHost}:${Auth.sitePath()}:/drive?$select=id`)).id;
+    return this._own;
+  },
   async content(d) {
     if (!d.driveId || (!d.itemId && !d.itemPath)) throw new Error('資料の場所が登録されていません');
-    const j = await this.g(d.itemPath ? `/drives/${d.driveId}/root:/${encPath(d.itemPath)}` : `/drives/${d.driveId}/items/${d.itemId}`);
+    const drive = d.driveId === 'me' ? await this.ownDrive() : d.driveId;
+    const j = await this.g(d.itemPath ? `/drives/${drive}/root:/${encPath(d.itemPath)}` : `/drives/${drive}/items/${d.itemId}`);
     const url = j['@microsoft.graph.downloadUrl'];
     if (!url) throw new Error('資料を開けませんでした');
     const r = await fetch(url);
