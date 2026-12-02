@@ -570,10 +570,33 @@ const docCache = new Map();
 // スクリプト入りの資料の中に足す小さな道具:等倍の幅・高さを親(アプリ)に知らせ、親から言われた倍率にする
 const FRAME_HELPER = `<script>(function(){var z=1;function send(){var d=document.documentElement;d.style.zoom=1;var w=Math.max(d.scrollWidth,1),h=d.scrollHeight;d.style.zoom=z;parent.postMessage({hishoSize:{w:w,h:h}},'*');}
 addEventListener('load',function(){send();setTimeout(send,400);setTimeout(send,1500);});addEventListener('click',function(){setTimeout(send,300);});
-addEventListener('message',function(e){if(e.source===parent&&e.data&&typeof e.data.hishoZoom==='number'){z=e.data.hishoZoom;document.documentElement.style.zoom=z;}});})();<\/script>`;
+addEventListener('message',function(e){if(e.source===parent&&e.data&&typeof e.data.hishoZoom==='number'){z=e.data.hishoZoom;document.documentElement.style.zoom=z;}});
+document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[href]');if(!a)return;var h=a.getAttribute('href');if(/^#/.test(h)){var t=document.getElementById(decodeURIComponent(h.slice(1)));if(t){e.preventDefault();t.scrollIntoView();}return;}var u=a.href;if(!/^(https?:|tel:|mailto:)/i.test(u))return;e.preventDefault();parent.postMessage({hishoOpen:u},'*');},true);})();<\/script>`;
+// 資料の中のリンク(Instagram・YouTube・地図など)は、枠の中からだとスマホで開かないことがあるので、アプリが外に開く(2026-12-02 v14)
+function openOut(u) {
+  if (!/^(https?:|tel:|mailto:)/i.test(String(u))) return;
+  if (/^https?:/i.test(u)) { const w = window.open(u, '_blank', 'noopener'); if (!w) location.href = u; }
+  else location.href = u;
+}
+function hookLinks(doc) {
+  doc.addEventListener('click', e => {
+    const a = e.target.closest && e.target.closest('a[href]');
+    if (!a) return;
+    const h = a.getAttribute('href');
+    if (/^#/.test(h)) { // 資料の中の目次(#…)は、資料の中で移る
+      const t = doc.getElementById(decodeURIComponent(h.slice(1)));
+      if (t) { e.preventDefault(); t.scrollIntoView(); }
+      return;
+    }
+    const u = a.href;
+    if (!/^(https?:|tel:|mailto:)/i.test(u)) return; // 資料の中の目次(#…)はそのまま
+    e.preventDefault(); openOut(u);
+  }, true);
+}
 let frameCtl = null;
 addEventListener('message', e => {
   if (!frameCtl || !frameCtl.f.isConnected || e.source !== frameCtl.f.contentWindow) return;
+  if (e.data && typeof e.data.hishoOpen === 'string') return openOut(e.data.hishoOpen);
   const s = e.data && e.data.hishoSize;
   if (s && s.w > 0 && s.h > 0) frameCtl.onSize({ w: Math.min(s.w, 4000), h: Math.min(s.h, 60000) });
 });
@@ -621,7 +644,7 @@ async function showDoc(id, obj) {
         f.style.height = Math.ceil(h * z) + 8 + 'px';
       } catch { f.style.height = '80vh'; }
     };
-    f.onload = fit;
+    f.onload = () => { if (!scripted) try { hookLinks(f.contentDocument); } catch { } fit(); };
     if (scripted) frameCtl = { f, onSize: s => { size = s; fit(); } };
     const bar = document.createElement('div');
     bar.className = 'zoombar';
