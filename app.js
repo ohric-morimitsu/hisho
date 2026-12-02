@@ -378,20 +378,30 @@ function cardHtml(t) {
 }
 const emptyHtml = msg => `<div class="empty"><span class="big">✓</span>${msg}</div>`;
 
+// 「今日」タブ(2026-12-02 v16 で ToDo と今日のまとめを1つにした)
+// 上から:朝のまとめ(数字・今日の予定・今日やること・秘書から一言)→ ToDo の一覧 → まとめの残り → 見える化
 function renderTodo() {
   const op = open();
   const f = FILTERS.find(x => x[0] === S.filter) || FILTERS[0];
   const list = sortOpen(op.filter(f[2]));
   const done = S.todos.filter(t => t.done).sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || '')).slice(0, 30);
+  const r = recsSorted()[0];
+  const TOP = ['Schedule', 'Todo', 'Advice'];
+  const sec = keys => r ? SECTIONS.filter(([k]) => keys.includes(k) && r[k]).map(([k, l]) => `<h2 class="sec">${l}</h2><div class="box">${linesHtml(r[k])}</div>`).join('') : '';
+  const head = r ? recHead(r, true) + sec(TOP) : emptyHtml('朝のまとめはまだありません。朝に「おはよう」と話しかけると、ここにまとめが入ります。');
+  const rest = r ? sec(SECTIONS.map(x => x[0]).filter(k => !TOP.includes(k))) + (r.PhoneSync ? `<div class="foot">スマホとのそろえ:${esc(r.PhoneSync)}</div>` : '') : '';
   return `
     ${S.stale ? '<div class="banner">つながらないため、前に読み込んだ内容を出しています。</div>' : ''}
+    ${head}
+    <h2 class="sec">ToDo(未対応) <span class="n">${list.length}</span></h2>
     <div class="chips" style="margin-top:6px">${FILTERS.map(([k, l, fn]) => `<button class="chip${S.filter === k ? ' on' : ''}" data-filter="${k}">${l}<b>${op.filter(fn).length}</b></button>`).join('')}</div>
-    <h2 class="sec">未対応 <span class="n">${list.length}</span></h2>
     ${list.length ? `<button class="talkbtn" data-act="talk"><span class="ic">💬</span><span><b>1件ずつ聞いて消し込む</b><small>秘書が「済みましたか？」と順に聞きます(${list.length}件)</small></span><span class="go">›</span></button>` : ''}
     <div class="list">${list.map(cardHtml).join('') || emptyHtml(S.filter === 'all' ? '未対応はありません' : 'この種類の未対応はありません')}</div>
     ${done.length ? `<button class="toggle" data-act="showdone">${S.showDone ? '▾' : '▸'} 完了済み(最近の${done.length}件)</button>
       ${S.showDone ? `<div class="list">${done.map(cardHtml).join('')}</div>` : ''}` : ''}
-    <div class="foot">完了・追加したものは、朝の「おはよう」で ToDo.md にそろえます</div>`;
+    <div class="foot">完了・追加したものは、朝の「おはよう」で ToDo.md にそろえます</div>
+    ${rest}
+    ${Insight.stuckHtml() + Insight.aiHtml()}`;
 }
 
 // ---------- 対話で消し込む(2026-12-01) ----------
@@ -462,6 +472,22 @@ function linesHtml(s) {
   if (!ls2.length) return '';
   return ls2.length === 1 ? `<p>${md(ls2[0])}</p>` : `<ul>${ls2.map(x => `<li>${md(x)}</li>`).join('')}</ul>`;
 }
+// まとめの上の部分(見出しと数字)。live は「今日」タブで、今の ToDo の数を出す
+function recHead(r, live) {
+  const op = open();
+  const nCheck = op.filter(t => t.kind === '判断' || t.kind === '確認').length;
+  const nDraft = op.filter(t => t.kind === '送信待ち').length;
+  const tiles = [
+    ['今日やること', r.NTodo], ['予定', r.NSched], ['未返信メール', r.NMail, r.NMail > 0],
+    live ? ['判断・確認', nCheck, false, true] : ['判断・確認', r.NCheck],
+    live ? ['送信待ち', nDraft, false, true] : ['送信待ち', r.NDraft],
+    live ? ['未対応ぜんぶ', op.length, false, true] : null,
+  ].filter(Boolean);
+  return `
+    <div class="hero"><div class="d">${r.day ? fmtDay(r.day) : ''} の朝のまとめ</div><div class="lead">${md(r.Lead || r.title)}</div>
+      ${live && r.day !== today() ? `<div class="notice">今日のまとめはまだありません。いちばん新しい記録を出しています。</div>` : ''}</div>
+    <div class="tiles">${tiles.map(([l, v, alert, lv]) => `<div class="tile${alert ? ' alert' : ''}${lv ? ' live' : ''}"><div class="v">${v ?? '–'}</div><div class="l">${l}</div></div>`).join('')}</div>`;
+}
 function recBody(r, live) {
   const op = open();
   const nCheck = op.filter(t => t.kind === '判断' || t.kind === '確認').length;
@@ -483,13 +509,6 @@ function recBody(r, live) {
     ${r.PhoneSync ? `<div class="foot">スマホとのそろえ:${esc(r.PhoneSync)}</div>` : ''}`;
 }
 const recsSorted = () => S.recs.slice().sort((a, b) => (b.day || '').localeCompare(a.day || ''));
-function renderToday() {
-  const r = recsSorted()[0];
-  // 見える化(insight.js):止まっているもの・AIが代わりにやった仕事
-  const ins = Insight.stuckHtml() + Insight.aiHtml();
-  if (!r) return emptyHtml('まだ記録がありません。朝に「おはよう」と話しかけると、ここにまとめが入ります。') + ins;
-  return recBody(r, true) + ins;
-}
 function renderPast() {
   if (S.pastOpen) {
     const r = S.recs.find(x => x.id === S.pastOpen);
@@ -699,7 +718,8 @@ function render() {
   const sub = S.loaded && inSub();
   $('#back').hidden = !sub; $('.brand').hidden = sub;
   if (!S.loaded) { $('#main').innerHTML = '<div class="empty">読み込み中…</div>'; return; }
-  $('#main').innerHTML = S.tab === 'todo' ? (S.talk ? renderTalk() : renderTodo()) : S.tab === 'today' ? renderToday() : S.tab === 'docs' ? renderDocs() : S.tab === 'meet' ? Meet.render() : renderPast();
+  if (S.tab === 'today') S.tab = 'todo'; // 「今日のまとめ」タブは「今日」に入れた(v16)
+  $('#main').innerHTML = S.tab === 'todo' ? (S.talk ? renderTalk() : renderTodo()) : S.tab === 'docs' ? renderDocs() : S.tab === 'meet' ? Meet.render() : renderPast();
   if (S.tab === 'docs' && S.docView && S.docView.d) showDoc(S.docView.d);
   if (S.tab === 'docs' && S.docView && S.docView.n && Inbox.find(S.docView.n)) showDoc(S.docView.n, Inbox.find(S.docView.n));
 }

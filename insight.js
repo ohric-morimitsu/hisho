@@ -43,7 +43,7 @@ const Insight = {
       if (e instanceof NeedLogin) return;
       this.log = this.log || []; this.logErr = e.message || '共有ログを読めませんでした';
     }
-    if (S.tab === 'today') render();
+    if (S.tab === 'todo' && !S.talk) render(); // 見える化は「今日」タブの下(v16)
   },
   parse(md) {
     return md.split(/\r?\n/).map(l => l.match(/^\|\s*(20\d\d-\d\d-\d\d)[^|]*\|([^|]*)\|([^|]*)\|/)).filter(Boolean)
