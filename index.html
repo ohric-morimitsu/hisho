@@ -122,6 +122,12 @@ h2.sec .n{background:var(--gray-soft);color:var(--ink);border-radius:10px;paddin
 .rec.doc .tag{font-size:11px;vertical-align:2px}
 .viewer{background:var(--card);border-radius:var(--r);box-shadow:var(--shadow);overflow:hidden}
 .docframe{display:block;width:100%;height:70vh;border:0;background:#e4e4e4}
+.icons{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.ico{background:var(--card);border:0;border-radius:var(--r);box-shadow:var(--shadow);padding:14px 4px 10px;display:flex;flex-direction:column;align-items:center;gap:4px;text-align:center;font:inherit;color:var(--ink);cursor:pointer;border-top:3px solid var(--red)}
+.ico:active{transform:scale(.97)}
+.ico .g{font-size:30px;line-height:1.1}
+.ico .t{font-size:13px;font-weight:700;line-height:1.3;word-break:break-all}
+.ico .s{font-size:11px;color:var(--sub)}
 .scroller{overflow:auto;-webkit-overflow-scrolling:touch}
 .zoombar{display:flex;gap:6px;padding:8px;border-bottom:1px solid var(--line)}
 .zoombar button{flex:1;height:34px;border-radius:10px;font-size:14px;background:var(--gray-soft)}
@@ -303,9 +309,9 @@ h2.sec .n{background:var(--gray-soft);color:var(--ink);border-radius:10px;paddin
 
 <div class="toast" id="toast"><span id="toastMsg"></span><button id="toastAct" hidden>戻す</button></div>
 
-<script src="insight.js?v=16"></script>
-<script src="inbox.js?v=16"></script>
-<script src="meeting.js?v=16"></script>
-<script src="app.js?v=16"></script>
+<script src="insight.js?v=17"></script>
+<script src="inbox.js?v=17"></script>
+<script src="meeting.js?v=17"></script>
+<script src="app.js?v=17"></script>
 </body>
 </html>

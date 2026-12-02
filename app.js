@@ -539,6 +539,16 @@ function docRow(x, showShelf) {
   return `<button class="rec doc" data-doc="${esc(x.id)}"><div class="d">${showShelf ? `<span class="tag">${esc(x.shelf)}</span> ` : ''}${esc(x.title)}</div>
     <div class="lead">${x.day ? fmtDay(x.day) : ''}${x.points ? ' ・ ' + esc(x.points.split(/\r?\n/)[0]) : ''}</div></button>`;
 }
+// 月報はアイコンで並べ、押すとその資料を開く(2026-12-02 v17)
+const ICON_OF = [[/直売/, '🛒'], [/テック/, '🔧'], [/ユニ[ホフ]ーム/, '👔'], [/レントオール/, '🎪'], [/工場/, '🏭'], [/クリーン/, '🧹'], [/奥迫/, '📊']];
+function monIcon(x) {
+  const t = x.title || '';
+  const name = /^月報/.test(t) ? ((t.match(/[（(]([^）)]+)[）)]/) || [])[1] || '月報').replace(/作成分$/, '') : t.split(/[\s　]/)[0];
+  const m = t.match(/(\d{1,2})月/);
+  const sub = /年次/.test(t) ? '年次' : m ? `${m[1]}月` : '月報';
+  const g = (ICON_OF.find(([re]) => re.test(t)) || [, '📄'])[1];
+  return `<button class="ico" data-doc="${esc(x.id)}"><span class="g">${g}</span><span class="t">${esc(name)}</span><span class="s">${esc(sub)}</span></button>`;
+}
 function projCard(p) {
   const th = thinkOf(p.docs);
   return `<button class="rec proj" data-proj="${esc(p.name)}"><div class="d">${esc(p.name)}</div>
@@ -573,14 +583,20 @@ function renderDocs() {
   }
   const act = projects('進行中');
   const ended = projects('終了');
-  const reg = S.docs.filter(x => x.shelf !== 'プロジェクト').sort(byDay).slice(0, 30);
+  const reg = S.docs.filter(x => x.shelf !== 'プロジェクト' && x.shelf !== '月報').sort(byDay).slice(0, 30);
+  // 月報は部署ごと(ICON_OF の順)に、同じ部署は月次を先・年次をあと、新しい順
+  const dep = x => { const i = ICON_OF.findIndex(([re]) => re.test(x.title || '')); return i < 0 ? 99 : i; };
+  const mon = S.docs.filter(x => x.shelf === '月報').sort(byDay).slice(0, 30)
+    .sort((a, b) => dep(a) - dep(b) || (/年次/.test(a.title) - /年次/.test(b.title)));
   return `
     ${S.stale ? '<div class="banner">つながらないため、前に読み込んだ内容を出しています。</div>' : ''}
     ${Inbox.listHtml()}
     <h2 class="sec">進行中のプロジェクト <span class="n">${act.length}</span></h2>
     <div class="list">${act.map(projCard).join('') || emptyHtml('進行中のプロジェクトの資料はありません')}</div>
-    <h2 class="sec">定期の報告 <span class="n">${reg.length}</span></h2>
-    <div class="list">${reg.map(x => docRow(x, true)).join('') || '<div class="empty" style="padding:16px 0">週報・月報はまだありません</div>'}</div>
+    <h2 class="sec">月報 <span class="n">${mon.length}</span></h2>
+    ${mon.length ? `<div class="icons">${mon.map(monIcon).join('')}</div>` : '<div class="empty" style="padding:16px 0">月報はまだありません</div>'}
+    ${reg.length ? `<h2 class="sec">週報・その他 <span class="n">${reg.length}</span></h2>
+    <div class="list">${reg.map(x => docRow(x, true)).join('')}</div>` : ''}
     ${ended.length ? `<button class="toggle" data-act="showended">${S.showEnded ? '▾' : '▸'} 終了したプロジェクト(${ended.length})</button>
       ${S.showEnded ? `<div class="list">${ended.map(projCard).join('')}</div>` : ''}` : ''}
     <div class="foot">資料はClaudeが作った時に棚に入れます</div>`;
