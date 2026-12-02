@@ -13,6 +13,15 @@ const CFG = {
   todoList: '秘書ToDo',
   recList: '秘書の記録',
   docList: '秘書の資料', // 資料の棚(2026-12-01 追加)。資料そのものはOneDriveに置き、ここには名前・要点・場所だけを入れる
+  // 資料の棚のファイル(2026-12-01 追加)。Claude がパソコンで書き、OneDriveで同期されたものをアプリが読む(Chromeを使わずに棚へ入れるため)
+  // drive は共通フォルダ(オーリックAI_共通)がある場所、base はそのフォルダまでの道筋、file は棚のファイル
+  shelf: {
+    'morimitsu@ohric.jp': {
+      drive: 'b!pmdq4yCDq0yy1wy6Faj12hn_uvN_ppZAl73tHWLpSP3mk1XiUEVNRqiXUtC-wrde',
+      base: 'デスクトップ/オーリックAI_共通/',
+      file: '01_秘書/森光/秘書ToDo連携/資料の棚.json',
+    },
+  },
   scope: 'openid profile offline_access https://graph.microsoft.com/Sites.ReadWrite.All',
 };
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -126,6 +135,14 @@ const normDoc = f => ({
   state: f.State === '終了' ? '終了' : '進行中', day: dayOf(f.Day), points: plain(f.Points).trim(), think: plain(f.Think).trim(),
   driveId: f.DriveId || '', itemId: f.ItemId || '', place: f.Place || '',
 });
+const STATE_MARK = '#state'; // リスト「秘書の資料」で、プロジェクトの終了・再開を覚えておく行(Place にこの印)
+const encPath = p => String(p).split('/').map(encodeURIComponent).join('/');
+// 棚のファイルの1件 → 画面で使う形
+const normShelf = (x, sh) => ({
+  id: 'f:' + (x.path || x.title), title: x.title || '', shelf: SHELVES.includes(x.shelf) ? x.shelf : 'その他', project: x.project || '',
+  state: x.state === '終了' ? '終了' : '進行中', day: x.day || null, points: x.points || '', think: x.think || '',
+  driveId: sh.drive, itemPath: sh.base + x.path, place: 'オーリックAI_共通/' + x.path,
+});
 
 const Graph = {
   async g(path, opt = {}) {
@@ -192,22 +209,52 @@ const Graph = {
     // 資料の棚が無くても、ToDo・記録はいつもどおり出す(棚はアプリの権限では作れないことがあるため)
     let ids = await this.ids();
     if (!ids.docs) { ls.set('ids', null); ids = await this.ids(); }
-    const [t, r, d] = await Promise.all([
+    const [t, r, d, f] = await Promise.all([
       this.all(ids.todo, 'Title,Kind,Due,Note,Source,Link,Added,Done,DoneAt'),
       ids.rec ? this.all(ids.rec, ['Title', 'Day', ...REC_TEXT, 'NSched', 'NTodo', 'NMail', 'NCheck', 'NDraft'].join(',')) : [],
       ids.docs ? this.all(ids.docs, DOC_FIELDS) : [],
+      this.shelfFile().catch(() => null), // 棚のファイルが読めない時も、ほかはいつもどおり出す
     ]);
-    return { todos: t.map(normTodo), recs: r.map(normRec), docs: d.map(normDoc) };
+    const rows = d.map(normDoc);
+    const stateRows = rows.filter(x => x.place === STATE_MARK);
+    const fileDocs = f || [];
+    const inFile = new Set(fileDocs.map(x => x.place));
+    // 棚のファイルにある資料は、リストに同じものがあってもファイルのほうを使う
+    // 「見送る」にした新着の印の行(Place='#skip:…')は棚に出さない(inbox.js が使う)
+    const skips = rows.filter(x => x.place.startsWith('#skip:')).map(x => x.place.slice(6));
+    const docs = [...rows.filter(x => x.place !== STATE_MARK && !x.place.startsWith('#skip:') && !inFile.has(x.place)), ...fileDocs];
+    Inbox.skips = new Set(skips);
+    // アプリで「終了にする/戻す」を押したプロジェクトは、その記録を優先する
+    const st = new Map(stateRows.map(x => [x.project, x]));
+    docs.forEach(x => { const s = st.get(x.project); if (s && x.shelf === 'プロジェクト') x.state = s.state; });
+    return { todos: t.map(normTodo), recs: r.map(normRec), docs, stateRows };
   },
-  // プロジェクトを終了にする/進行中に戻す(そのプロジェクトの資料すべて)
-  async setProjectState(docs, state) {
+  // 棚のファイル(資料の棚.json)を読む。サインインした人の分が無ければ空
+  async shelfFile() {
+    const sh = CFG.shelf[ls.get('me')];
+    if (!sh) return [];
+    const j = await this.g(`/drives/${sh.drive}/root:/${encPath(sh.base + sh.file)}`);
+    const r = await fetch(j['@microsoft.graph.downloadUrl'], { cache: 'no-store' });
+    if (!r.ok) throw new Error('棚のファイルを読めませんでした');
+    return ((await r.json()).docs || []).filter(x => x.title && x.path).map(x => normShelf(x, sh));
+  },
+  // プロジェクトを終了にする/進行中に戻す。リストに「状態の行」を1つ持ち、そこに書く
+  async setProjectState(docs, state, project) {
     const { sid, docs: lid } = await this.ids();
-    for (const d of docs) await this.g(`/sites/${sid}/lists/${lid}/items/${d.id}/fields`, { method: 'PATCH', body: JSON.stringify({ State: state }) });
+    if (!lid) throw new Error('リスト「秘書の資料」がありません');
+    const cur = (S.stateRows || []).find(x => x.project === project);
+    if (cur) {
+      await this.g(`/sites/${sid}/lists/${lid}/items/${cur.id}/fields`, { method: 'PATCH', body: JSON.stringify({ State: state }) });
+      cur.state = state;
+    } else {
+      const j = await this.g(`/sites/${sid}/lists/${lid}/items`, { method: 'POST', body: JSON.stringify({ fields: { Title: '状態:' + project, Shelf: 'その他', Project: project, State: state, Place: STATE_MARK } }) });
+      (S.stateRows = S.stateRows || []).push({ id: String(j.id), project, state, place: STATE_MARK });
+    }
   },
   // 資料の中身(OneDriveのHTML)を読む。サインインした本人が開ける資料だけが読める
   async content(d) {
-    if (!d.driveId || !d.itemId) throw new Error('資料の場所が登録されていません');
-    const j = await this.g(`/drives/${d.driveId}/items/${d.itemId}`);
+    if (!d.driveId || (!d.itemId && !d.itemPath)) throw new Error('資料の場所が登録されていません');
+    const j = await this.g(d.itemPath ? `/drives/${d.driveId}/root:/${encPath(d.itemPath)}` : `/drives/${d.driveId}/items/${d.itemId}`);
     const url = j['@microsoft.graph.downloadUrl'];
     if (!url) throw new Error('資料を開けませんでした');
     const r = await fetch(url);
@@ -312,7 +359,7 @@ function cardHtml(t) {
   return `<div class="card k-${esc(t.kind)}${t.done ? ' isdone' : ''}" data-id="${esc(t.id)}">
     <div class="bar"></div>
     <div class="body" data-act="toggle">
-      <div class="meta"><span class="tag ${esc(t.kind)}">${esc(t.kind)}</span>${t.done ? '' : dueHtml(t)}</div>
+      <div class="meta"><span class="tag ${esc(t.kind)}">${esc(t.kind)}</span>${t.done ? '' : dueHtml(t) + ageHtml(t)}</div>
       <div class="title">${esc(t.title)}</div>
       ${t.note ? `<div class="note">${esc(t.note)}</div>` : ''}
       ${more ? `<div class="more">${more}</div>` : ''}
@@ -345,6 +392,7 @@ function startTalk() {
   const f = FILTERS.find(x => x[0] === S.filter) || FILTERS[0];
   const ids = sortOpen(open().filter(f[2])).map(t => t.id);
   if (!ids.length) return;
+  enterSub();
   S.talk = { ids, i: 0, label: f[1], log: [] };
   render(); scrollTo(0, 0);
 }
@@ -367,7 +415,7 @@ function renderTalk() {
     <div class="prog"><i style="width:${pct}%"></i></div>
     <div class="progn">${T.i + 1} / ${T.ids.length}${nDone ? ` ・ 済んだ ${nDone}` : ''}</div>
     <div class="talkcard k-${esc(t.kind)}">
-      <div class="meta"><span class="tag ${esc(t.kind)}">${esc(t.kind)}</span>${dueHtml(t)}</div>
+      <div class="meta"><span class="tag ${esc(t.kind)}">${esc(t.kind)}</span>${dueHtml(t)}${ageHtml(t)}</div>
       <div class="ttitle">${esc(t.title)}</div>
       ${t.note ? `<div class="tnote">${esc(t.note)}</div>` : ''}
       ${more ? `<div class="tmore">${more}</div>` : ''}
@@ -428,8 +476,10 @@ function recBody(r, live) {
 const recsSorted = () => S.recs.slice().sort((a, b) => (b.day || '').localeCompare(a.day || ''));
 function renderToday() {
   const r = recsSorted()[0];
-  if (!r) return emptyHtml('まだ記録がありません。朝に「おはよう」と話しかけると、ここにまとめが入ります。');
-  return recBody(r, true);
+  // 見える化(insight.js):止まっているもの・AIが代わりにやった仕事
+  const ins = Insight.stuckHtml() + Insight.aiHtml();
+  if (!r) return emptyHtml('まだ記録がありません。朝に「おはよう」と話しかけると、ここにまとめが入ります。') + ins;
+  return recBody(r, true) + ins;
 }
 function renderPast() {
   if (S.pastOpen) {
@@ -469,6 +519,8 @@ function projCard(p) {
 }
 function renderDocs() {
   const v = S.docView;
+  if (v && v.n) return Inbox.viewHtml(v.n); // 新着・手動で選んだ資料(inbox.js)
+  if (v && v.b != null) return Inbox.browseHtml(v.b); // 資料を足す:フォルダをたどる(inbox.js)
   if (v && v.d) {
     const x = S.docs.find(y => y.id === v.d);
     if (x) return `<button class="back" data-act="docback">‹ ${esc(v.from || '資料')}</button>
@@ -496,6 +548,7 @@ function renderDocs() {
   const reg = S.docs.filter(x => x.shelf !== 'プロジェクト').sort(byDay).slice(0, 30);
   return `
     ${S.stale ? '<div class="banner">つながらないため、前に読み込んだ内容を出しています。</div>' : ''}
+    ${Inbox.listHtml()}
     <h2 class="sec">進行中のプロジェクト <span class="n">${act.length}</span></h2>
     <div class="list">${act.map(projCard).join('') || emptyHtml('進行中のプロジェクトの資料はありません')}</div>
     <h2 class="sec">定期の報告 <span class="n">${reg.length}</span></h2>
@@ -515,13 +568,14 @@ addEventListener('message', e => {
   const s = e.data && e.data.hishoSize;
   if (s && s.w > 0 && s.h > 0) frameCtl.onSize({ w: Math.min(s.w, 4000), h: Math.min(s.h, 60000) });
 });
-async function showDoc(id) {
-  const x = S.docs.find(y => y.id === id); const box = $('#viewer');
+async function showDoc(id, obj) {
+  // obj:棚に入っていない資料(新着など)を開く時に渡す
+  const x = obj || S.docs.find(y => y.id === id); const box = $('#viewer');
   if (!x || !box) return;
   try {
     let html = docCache.get(id);
     if (!html) { html = await Store.content(x); docCache.set(id, html); }
-    if (!S.docView || S.docView.d !== id) return; // 開いている間に別の画面へ移った
+    if (!S.docView || (S.docView.d || S.docView.n) !== id) return; // 開いている間に別の画面へ移った
     const f = document.createElement('iframe');
     f.className = 'docframe'; f.title = x.title;
     // 月次レポートのように、スクリプトで中身を描く資料がある(2026-12-01)。
@@ -577,9 +631,9 @@ async function setProject(name, state) {
   const ds = S.docs.filter(y => y.shelf === 'プロジェクト' && (y.project || '(名前なし)') === name);
   if (state === '終了' && !confirm(`「${name}」を終了にしますか?(資料は消えません)`)) return;
   const old = ds.map(y => y.state);
-  ds.forEach(y => (y.state = state)); S.docView = null; render();
+  ds.forEach(y => (y.state = state)); clearSubs(); render();
   try {
-    await Store.setProjectState(ds, state);
+    await Store.setProjectState(ds, state, name);
     toast(state === '終了' ? '終了の棚に移しました' : '進行中に戻しました', state === '終了' ? () => setProject(name, '進行中') : null);
   } catch (e) {
     ds.forEach((y, i) => (y.state = old[i])); render();
@@ -593,10 +647,13 @@ function render() {
   const n = open().length;
   const b = $('#badge'); b.hidden = !n; b.textContent = n;
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.tab === S.tab));
-  $('#fab').style.display = S.tab === 'todo' && !S.talk ? '' : 'none';
+  $('#fab').style.display = (S.tab === 'todo' && !S.talk) || S.tab === 'meet' ? '' : 'none';
+  const sub = S.loaded && inSub();
+  $('#back').hidden = !sub; $('.brand').hidden = sub;
   if (!S.loaded) { $('#main').innerHTML = '<div class="empty">読み込み中…</div>'; return; }
-  $('#main').innerHTML = S.tab === 'todo' ? (S.talk ? renderTalk() : renderTodo()) : S.tab === 'today' ? renderToday() : S.tab === 'docs' ? renderDocs() : renderPast();
+  $('#main').innerHTML = S.tab === 'todo' ? (S.talk ? renderTalk() : renderTodo()) : S.tab === 'today' ? renderToday() : S.tab === 'docs' ? renderDocs() : S.tab === 'meet' ? Meet.render() : renderPast();
   if (S.tab === 'docs' && S.docView && S.docView.d) showDoc(S.docView.d);
+  if (S.tab === 'docs' && S.docView && S.docView.n && Inbox.find(S.docView.n)) showDoc(S.docView.n, Inbox.find(S.docView.n));
 }
 
 function renderSignin(msg) {
@@ -655,6 +712,9 @@ async function load(quiet) {
   try {
     const d = await Store.load();
     Object.assign(S, d, { loaded: true, stale: false });
+    Meet.load(); // 会議の議題は別の場所(SharePoint)から。待たずにあとから出す
+    if (!Insight.log || !quiet) Insight.load(); // 共有ログ(AIが代わりにやった仕事)
+    if (!Inbox.searched || !quiet) Inbox.search(); // 資料タブの新着(作ったHTMLを探す)
     if (!DEMO) ls.set('cache', { todos: d.todos, recs: d.recs, docs: d.docs, at: Date.now() });
     render();
   } catch (e) {
@@ -706,19 +766,44 @@ async function save() {
   }
 }
 
+// ---------- 戻る(2026-12-01) ----------
+// 案件・資料・過去の記録・対話を開いた時は、上の帯に「戻る」を出す。
+// スマホの戻る操作(iPhoneの左端からのスワイプ、Androidの戻るボタン)でも1つ前の画面に戻る
+let depth = 0, ignorePop = false;
+const inSub = () => !!(S.talk || S.docView || S.pastOpen);
+function enterSub() { history.pushState({ hisho: ++depth }, ''); }
+function popView() {
+  if (S.talk) S.talk = null;
+  else if (S.docView) S.docView = S.docView.back || null;
+  else if (S.pastOpen) S.pastOpen = null;
+  render(); scrollTo(0, 0);
+}
+function goBack() { if (depth > 0) history.back(); else popView(); }
+function clearSubs() {
+  // タブを切り替えた時など、開いていた画面をまとめて閉じる(ブラウザの履歴も合わせて戻す)
+  if (depth > 0) { ignorePop = true; history.go(-depth); depth = 0; }
+  S.pastOpen = null; S.docView = null; S.talk = null;
+}
+addEventListener('popstate', () => {
+  if (ignorePop) { ignorePop = false; return; }
+  depth = Math.max(0, depth - 1);
+  popView();
+});
+
 document.addEventListener('click', e => {
+  if (e.target.closest('#back')) return goBack();
   const tab = e.target.closest('.tabs button');
-  if (tab) { S.tab = tab.dataset.tab; S.pastOpen = null; S.docView = null; S.talk = null; render(); scrollTo(0, 0); return; }
+  if (tab) { clearSubs(); S.tab = tab.dataset.tab; render(); scrollTo(0, 0); return; }
   const pj = e.target.closest('[data-proj]');
-  if (pj) { S.docView = { p: pj.dataset.proj }; render(); scrollTo(0, 0); return; }
+  if (pj) { enterSub(); S.docView = { p: pj.dataset.proj }; render(); scrollTo(0, 0); return; }
   const dc = e.target.closest('[data-doc]');
-  if (dc) { S.docView = { d: dc.dataset.doc, back: S.docView, from: S.docView && S.docView.p ? S.docView.p : '資料' }; render(); scrollTo(0, 0); return; }
+  if (dc) { enterSub(); S.docView = { d: dc.dataset.doc, back: S.docView, from: S.docView && S.docView.p ? S.docView.p : '資料' }; render(); scrollTo(0, 0); return; }
   const f = e.target.closest('[data-filter]');
   if (f) { S.filter = f.dataset.filter; render(); return; }
   const k = e.target.closest('[data-kind]');
   if (k) { F.kind = k.dataset.kind; drawKinds(); return; }
   const rec = e.target.closest('[data-rec]');
-  if (rec) { S.pastOpen = rec.dataset.rec; render(); scrollTo(0, 0); return; }
+  if (rec) { enterSub(); S.pastOpen = rec.dataset.rec; render(); scrollTo(0, 0); return; }
   const a = e.target.closest('[data-act]');
   if (!a) return;
   const card = a.closest('.card');
@@ -727,21 +812,24 @@ document.addEventListener('click', e => {
     case 'undo': return setDone(card.dataset.id, false);
     case 'toggle': if (!e.target.closest('a')) card.classList.toggle('open'); return;
     case 'showdone': S.showDone = !S.showDone; return render();
-    case 'pastback': S.pastOpen = null; return render();
-    case 'docback': S.docView = S.docView && S.docView.back || null; render(); return scrollTo(0, 0);
+    case 'pastback': return goBack();
+    case 'docback': return goBack();
     case 'showended': S.showEnded = !S.showEnded; return render();
     case 'endproj': return setProject(S.docView.p, '終了');
     case 'reopen': return setProject(S.docView.p, '進行中');
     case 'talk': return startTalk();
-    case 'talkend': S.talk = null; render(); return scrollTo(0, 0);
+    case 'talkend': return goBack();
     case 'tdone': return talkAnswer('done');
     case 'tlater': return talkAnswer('later');
     case 'tprev': return talkPrev();
   }
 });
 $('#refresh').onclick = () => load();
-$('#fab').onclick = openSheet;
-$('#shade').onclick = closeSheet;
+$('#fab').onclick = () => (S.tab === 'meet' ? Meet.openSheet() : openSheet());
+$('#shade').onclick = () => { closeSheet(); Meet.closeSheet(); };
+$('#mCancel').onclick = () => Meet.closeSheet();
+$('#mSave').onclick = () => Meet.save();
+$('#mTitle').addEventListener('input', e => ($('#mSave').disabled = !e.target.value.trim()));
 $('#fCancel').onclick = closeSheet;
 $('#fSave').onclick = save;
 $('#fTitle').addEventListener('input', e => ($('#fSave').disabled = !e.target.value.trim()));
