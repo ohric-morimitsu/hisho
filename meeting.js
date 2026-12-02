@@ -9,12 +9,13 @@ const MEET = {
   name: 'マネジメント会議',
   weekday: 2, // 毎週火曜(2026-11-17〜 毎週火10時)
   sources: [
-    { key: 'mg', site: 'ohric3411.sharepoint.com:/sites/manegment', list: '会議の議題', areas: ['営業', '保全', 'その他'], label: 'マネジメントチーム' },
+    // 分野は2026-12-02に8つに増やした(本人の依頼)。リストの Area 列の選び方も同じ8つ
+    { key: 'mg', site: 'ohric3411.sharepoint.com:/sites/manegment', list: '会議の議題', areas: ['営業', '人事・採用', '制度・ルール', '工場・生産', '保全', '財務・経理', 'IT・AI', 'その他'], label: 'マネジメントチーム' },
     // 経営の議題:Teams「役員専用」をプライベートにしてから、役員専用のサイトにリストを作る。site はその時に入れる
     { key: 'ex', site: '', list: '会議の議題(経営)', areas: ['経営'], label: '役員専用' },
   ],
 };
-const AREAS = ['経営', '営業', '保全', 'その他'];
+const AREAS = ['経営', '営業', '人事・採用', '制度・ルール', '工場・生産', '保全', '財務・経理', 'IT・AI', 'その他'];
 const M_STATUS = ['未', '話した', '持ち越し'];
 const MEET_FIELDS = 'Title,Area,MeetDay,Detail,Owner,Tanto,Link,Status,Result,Follow';
 const addDays = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
@@ -157,7 +158,8 @@ const Meet = {
       return `<div class="empty"><span class="big">🗂</span>議題の置き場所がまだないか、見られる議題がありません。${M.err ? `<br><span style="font-size:13px">${esc(M.err)}</span>` : ''}<br><span style="font-size:13px">置き場所(SharePointのリスト)はClaudeが作ります。</span></div>`;
     }
     const all = this.itemsOf(day);
-    const list = all.filter(x => M.area === 'all' || x.area === M.area);
+    if (M.area !== 'all' && !all.some(x => x.area === M.area)) M.area = 'all'; // 議題のない分野で絞っていたら、すべてに戻す
+    const list =all.filter(x => M.area === 'all' || x.area === M.area);
     const groups = areas.map(a => [a, list.filter(x => x.area === a)]).filter(([, xs]) => xs.length);
     const label = day === nx ? '次回' : day < nx ? '過去の会議' : '先の会議';
     return `
@@ -166,8 +168,11 @@ const Meet = {
           <div class="lead">${fmtDay(day)}</div>
           <button class="iconbtn" data-mact="next" aria-label="次の会議">›</button></div>
         ${day !== nx ? '<button class="toggle" data-mact="today" style="justify-content:center;padding:4px 0">次回の会議へ</button>' : ''}</div>
-      <div class="tiles">${areas.map(a => `<div class="tile"><div class="v">${all.filter(x => x.area === a).length}</div><div class="l">${a}</div></div>`).join('')}</div>
-      ${areas.length > 1 ? `<div class="chips" style="margin-top:12px">${[['all', 'すべて'], ...areas.map(a => [a, a])].map(([k, l]) => `<button class="chip${M.area === k ? ' on' : ''}" data-mact="area" data-v="${k}">${l}</button>`).join('')}</div>` : ''}
+      ${(() => { // 分野が増えたので(v21)、数字と絞り込みは議題のある分野だけ出す
+        const has = areas.filter(a => all.some(x => x.area === a));
+        return `<div class="tiles"><div class="tile"><div class="v">${all.length}</div><div class="l">議題</div></div>${has.map(a => `<div class="tile"><div class="v">${all.filter(x => x.area === a).length}</div><div class="l">${a}</div></div>`).join('')}</div>`;
+      })()}
+      ${areas.filter(a => all.some(x => x.area === a)).length > 1 ? `<div class="chips" style="margin-top:12px">${[['all', 'すべて'], ...areas.filter(a => all.some(x => x.area === a)).map(a => [a, a])].map(([k, l]) => `<button class="chip${M.area === k ? ' on' : ''}" data-mact="area" data-v="${k}">${l}</button>`).join('')}</div>` : ''}
       ${groups.map(([a, xs]) => `<h2 class="sec">${a} <span class="n">${xs.length}</span></h2><div class="list">${xs.map(x => this.card(x, day)).join('')}</div>`).join('')
         || emptyHtml(day >= nx ? 'この会議の議題はまだありません。右下の＋で出せます' : 'この日の議題はありません')}
       ${day === nx ? this.followHtml() : ''}
@@ -216,7 +221,7 @@ const Meet = {
   closeSheet() { $('#msheet').classList.remove('on'); $('#shade').classList.remove('on'); },
   drawAreas() {
     $('#mAreas').innerHTML = this.areasICanSee().map(a => `<button class="chip${this.f.area === a ? ' on' : ''}" data-marea="${a}">${a}</button>`).join('');
-    $('#mAreaNote').textContent = this.f.area === '経営' ? '経営の議題は、役員専用(社長・取締役)だけが見られます' : '営業・保全・その他の議題は、マネジメントチームの人が見られます';
+    $('#mAreaNote').textContent = this.f.area === '経営' ? '経営の議題は、役員専用(社長・取締役)だけが見られます' : '経営以外の議題は、マネジメントチームの人が見られます';
   },
   async save() {
     const title = $('#mTitle').value.trim(); if (!title) return;
