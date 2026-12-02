@@ -49,7 +49,8 @@ const MeetGraph = {
         if (l) v.push({ key: s.key, sid: site.id, lid: l.id });
       } catch (e) { if (e instanceof NeedLogin) throw e; }
     }
-    ls.set('meetids', { me: ls.get('me'), v });
+    // 1つも見つからない時は覚えない(あとでリストが作られた時に、次に開けば見つかるように)
+    if (v.length) ls.set('meetids', { me: ls.get('me'), v });
     return v;
   },
   async load() {

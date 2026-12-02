@@ -1,6 +1,6 @@
 // 秘書アプリの画面ファイルだけを手元に置く(データ=リストの中身は置かない)
-const C = 'hisho-v9';
-const SHELL = ['./', './index.html', './app.js?v=9', './meeting.js?v=9', './insight.js?v=9', './inbox.js?v=9', './manifest.webmanifest', './icon.svg'];
+const C = 'hisho-v10';
+const SHELL = ['./', './index.html', './app.js?v=10', './meeting.js?v=10', './insight.js?v=10', './inbox.js?v=10', './manifest.webmanifest', './icon.svg'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(C).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== C).map(k => caches.delete(k)))));
@@ -10,7 +10,9 @@ self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
   if (u.origin !== location.origin || e.request.method !== 'GET') return;
   e.respondWith(
-    fetch(e.request)
+    // ブラウザの控え(最大10分)を飛ばして、毎回いちばん新しい画面を取りに行く。つながらない時だけ手元の控え
+    // (ページを開く時の要求には設定を足せないので、URLから作り直して取りに行く)
+    fetch(e.request.url, { cache: 'no-cache' })
       .then(r => { const cp = r.clone(); caches.open(C).then(c => c.put(e.request, cp)); return r; })
       .catch(() => caches.match(e.request, { ignoreSearch: true }))
   );
