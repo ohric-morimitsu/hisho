@@ -13,7 +13,9 @@
 const INBOX_PLACES = {
   'morimitsu@ohric.jp': [
     // skipRe:すぐ下のフォルダ名がこれに当たるものは新着に出さない(月報は資料タブの「月報」に並ぶので。2026-12-02 v20 本人の依頼)
-    { key: 'ai', label: 'AI作成資料', own: true, base: 'デスクトップ/', root: '99.森光専用（非公開）/12.AI作成資料', prefix: '', skip: ['アプリ/'], skipRe: /月報/ },
+    { key: 'ai', label: 'AI作成資料', own: true, base: 'デスクトップ/', root: '99.森光専用（非公開）/12.AI作成資料', prefix: '', skip: ['アプリ/'], skipRe: /月報/,
+      // cats:すぐ下のフォルダのうち、分類ではないもの(月報・アプリ・日付つきの単独フォルダ・番号つきの月報の材料)。2026-12-03 v23
+      cats: /^(20\d{6}|\d+[.．])|月報|^アプリ$/ },
     { key: 'kyo', label: '共通フォルダ', base: null, root: '01_秘書/森光', prefix: 'オーリックAI_共通/', skip: ['秘書ToDo連携/'] },
   ],
 };
@@ -24,7 +26,7 @@ const Inbox = {
   // 探す場所の一覧(ドライブの番号まで決まったもの)
   async places() {
     if (this.P) return this.P;
-    if (DEMO) return (this.P = [{ key: 'demo', label: '見本', base: '', root: '01_秘書/見本', prefix: 'オーリックAI_共通/', skip: [], drive: 'demo' }]);
+    if (DEMO) return (this.P = [{ key: 'demo', label: '見本', base: '', root: '01_秘書/見本', prefix: 'オーリックAI_共通/', skip: [], drive: 'demo', cats: /^20\d{6}/ }]);
     const defs = INBOX_PLACES[ls.get('me')] || [];
     const sh = CFG.shelf && CFG.shelf[ls.get('me')];
     const out = [];
@@ -163,6 +165,7 @@ const Inbox = {
         <div class="row"><button class="btn${mainOf('週報')}" data-iact="keep" data-v="週報">週報に保管</button><button class="btn${mainOf('月報')}" data-iact="keep" data-v="月報">月報に保管</button></div>
         ${x.skipped ? '<div class="foot" style="margin-top:8px">見送った資料です。保管すると棚に入ります</div>' : '<button class="btn ibtn skipbtn" data-iact="skip">見送る(新着に出さない)</button>'}
       </div>
+      ${FOLDER_LINK}
       <h2 class="sec">資料</h2><div class="viewer" id="viewer"><div class="empty">資料を開いています…</div></div>
       ${x.place ? `<div class="foot">置き場所:${esc(x.place)}</div>` : ''}`;
   },
@@ -239,13 +242,15 @@ const Inbox = {
     const dir = p => (p || '').split('/').slice(0, -1);
     const xd = dir(x.place);
     const live = S.docs.filter(d => d.state === '進行中' && d.place && !d.place.startsWith('#') && (d.shelf !== 'プロジェクト' || d.project));
-    let best = null, bestN = root.length;
+    // 分類のある場所では、分類のフォルダが同じだけでは「同じフォルダ」としない(v23)
+    const minN = root.length + (P && P.cats && !/^20\d{6}/.test((x.sub || '').split('/')[0]) ? 1 : 0);
+    let best = null, bestN = minN;
     const votes = new Map();
     for (const d of live) {
       const dd = d.place.endsWith('/') ? d.place.slice(0, -1).split('/') : dir(d.place);
       let n = 0;
       while (n < xd.length && n < dd.length && xd[n] === dd[n]) n++;
-      if (n <= root.length || root.some((s, i) => dd[i] !== s)) continue;
+      if (n <= minN || root.some((s, i) => dd[i] !== s)) continue;
       const k = d.shelf + '\t' + (d.shelf === 'プロジェクト' ? d.project : '');
       if (n > bestN) { bestN = n; votes.clear(); }
       if (n === bestN) votes.set(k, (votes.get(k) || 0) + 1);
@@ -272,7 +277,9 @@ const Inbox = {
     for (const [p, s] of score) if (!top || s > top.s) top = { p, s };
     if (top && top.s >= 3) return { shelf: 'プロジェクト', project: top.p, why: `名前から「${top.p}」と見当をつけました` };
     // ③当たらなければ、いちばん上のフォルダ名(日付・番号を外したもの)を新しいプロジェクト名として入れておく(v19)
-    const top1 = (x.sub || '').split('/')[0];
+    // 分類のフォルダ(40周年大会 など)の下にある時は、その下の日付つきのフォルダの名前を使う(v23)
+    const segs = (x.sub || '').split('/');
+    const top1 = (P && P.cats && segs.length > 1 && !/^20\d{6}/.test(segs[0]) && /^20\d{6}/.test(segs[1])) ? segs[1] : segs[0];
     const nm = top1.replace(/^20\d{6}_?/, '').replace(/^\d+[.．]\s*/, '').replace(/[（(][^）)]*[）)]/g, '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
     return nm ? { shelf: 'プロジェクト', project: nm, isNew: true, why: `フォルダ名から新しいプロジェクト名「${nm}」を入れました` } : null;
   },
@@ -283,8 +290,19 @@ const Inbox = {
     const back = `<button class="back" data-act="docback">‹ 戻る</button>`;
     if (!b) {
       if (!this.P) { this.places().then(() => { if (S.docView && S.docView.b === '') render(); }).catch(() => { }); return back + emptyHtml('開いています…'); }
+      // 分類のあるところ(AI作成資料)は、分類のフォルダを先に並べる(v23。12.AI作成資料 を分類に分けたので)
+      const cats = this.P.filter(P => P.cats).map(P => {
+        const k = P.key + ':' + P.root, d = this.dirs[k];
+        if (d === undefined) this.list(k, P, P.root, '');
+        const fs = d && d.folders ? d.folders.filter(f => !P.cats.test(f.name)) : [];
+        return `<h2 class="sec">分類から選ぶ(${esc(P.label)})</h2>
+          ${d && d.err ? `<div class="banner">${esc(d.err)}</div>` : !d ? '<div class="foot" style="text-align:left">分類を読み込んでいます…</div>'
+            : `<div class="cats">${fs.map(f => `<button class="chip" data-idir="${esc(k + '/' + f.name)}">📁 ${esc(f.name)}</button>`).join('')}</div>`}`;
+      }).join('');
       return `${back}<div class="hero"><div class="d">資料を足す(HTMLを1つ選ぶ)</div><div class="lead">どこから選びますか</div></div>
-        <div class="list" style="margin-top:12px">${this.P.map(P => `<button class="rec doc" data-idir="${esc(P.key + ':' + P.root)}"><div class="d">📁 ${esc(P.label)}</div><div class="lead">${esc(P.prefix + P.root)}</div></button>`).join('')}</div>`;
+        ${cats}
+        <h2 class="sec">場所から選ぶ</h2>
+        <div class="list">${this.P.map(P => `<button class="rec doc" data-idir="${esc(P.key + ':' + P.root)}"><div class="d">📁 ${esc(P.label)}</div><div class="lead">${esc(P.prefix + P.root)}</div></button>`).join('')}</div>`;
     }
     const i = b.indexOf(':'); const P = this.place(b.slice(0, i)); let rel = b.slice(i + 1);
     if (!P) return back + emptyHtml('場所が見つかりませんでした');
@@ -300,7 +318,7 @@ const Inbox = {
         ${!d.folders.length && !d.files.length ? emptyHtml('このフォルダにはHTMLがありません') : ''}
       </div>`;
   },
-  async list(b, P, rel) {
+  async list(b, P, rel, redraw) {
     if (this.dirs[b] === null) return; // 開いている最中
     this.dirs[b] = null;
     await null; // 画面を描いている途中で描き直さないように、ひと呼吸おく
@@ -320,7 +338,7 @@ const Inbox = {
       if (e instanceof NeedLogin) return;
       this.dirs[b] = { err: e.message || 'フォルダを開けませんでした' };
     }
-    if (S.docView && S.docView.b === b) render();
+    if (S.docView && S.docView.b === (redraw != null ? redraw : b)) render();
   },
 
   // 見本(?demo の時だけ)

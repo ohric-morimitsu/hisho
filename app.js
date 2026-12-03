@@ -137,6 +137,8 @@ const normDoc = f => ({
 });
 const STATE_MARK = '#state'; // リスト「秘書の資料」で、プロジェクトの終了・再開を覚えておく行(Place にこの印)
 const encPath = p => String(p).split('/').map(encodeURIComponent).join('/');
+// 本人のOneDriveの、AIで作った資料の置き場所(この下を <分類>/YYYYMMDD_件名/ に分ける。2026-12-03)
+const AI_ROOT = 'デスクトップ/99.森光専用（非公開）/12.AI作成資料';
 // 棚のファイルの1件 → 画面で使う形
 const normShelf = (x, sh) => ({
   id: 'f:' + (x.path || x.title), title: x.title || '', shelf: SHELVES.includes(x.shelf) ? x.shelf : 'その他', project: x.project || '',
@@ -260,6 +262,83 @@ const Graph = {
   async ownDrive() {
     if (!this._own) this._own = (await this.g(`/sites/${CFG.spHost}:${Auth.sitePath()}:/drive?$select=id`)).id;
     return this._own;
+  },
+  // ---- 資料のフォルダ(2026-12-03 v23)----
+  // 資料の driveItem(場所つき)を引く
+  async itemOf(d) {
+    if (!d.driveId || (!d.itemId && !d.itemPath)) throw new Error('資料の場所が登録されていません');
+    const drive = d.driveId === 'me' ? await this.ownDrive() : d.driveId;
+    const it = await this.g((d.itemPath ? `/drives/${drive}/root:/${encPath(d.itemPath)}` : `/drives/${drive}/items/${d.itemId}`) + '?$select=id,name,parentReference');
+    return { drive, it };
+  },
+  // 資料の入ったフォルダを、OneDrive(ブラウザ)で開く場所
+  async folderUrl(d) {
+    const { drive, it } = await this.itemOf(d);
+    const p = await this.g(`/drives/${drive}/items/${it.parentReference.id}?$select=webUrl`);
+    return p.webUrl;
+  },
+  // 終了の時に動かすフォルダ:本人のOneDriveの 12.AI作成資料/<分類>/YYYYMMDD_件名/(終了済みは <分類>/_終了/YYYYMMDD_件名/)
+  // 12.AI作成資料 のすぐ下のフォルダ(月報・アプリ・資金繰り表など)は対象外
+  async foldersOf(docs) {
+    const own = await this.ownDrive();
+    const out = new Map();
+    for (const d of docs) {
+      try {
+        const { drive, it } = await this.itemOf(d);
+        if (drive !== own) continue;
+        const full = decodeURIComponent(String(it.parentReference.path || '').replace(/^\/drives?(\/[^/]+)?\/root:\/?/, ''));
+        if (!full.startsWith(AI_ROOT + '/')) continue;
+        const seg = full.slice(AI_ROOT.length + 1).split('/');
+        const cat = seg[0];
+        if (!cat || /^(_|20\d{6}|\d+[.．])|月報|^アプリ$/.test(cat)) continue;
+        const ended = seg[1] === '_終了';
+        const name = ended ? seg[2] : seg[1];
+        if (!name || !/^20\d{6}/.test(name)) continue;
+        const k = cat + '/' + name;
+        if (!out.has(k)) out.set(k, { cat, name, ended, from: `${AI_ROOT}/${cat}/${ended ? '_終了/' : ''}${name}` });
+      } catch (e) { if (e instanceof NeedLogin) throw e; }
+    }
+    return [...out.values()];
+  },
+  // フォルダを <分類>/_終了/ へ移す(toEnd=false なら <分類>/ へ戻す)。消さない。_終了 が無ければ作る
+  async moveFolder(f, toEnd) {
+    const drive = await this.ownDrive();
+    const at = p => `/drives/${drive}/root:/${encPath(p)}`;
+    const src = await this.g(at(f.from) + '?$select=id');
+    let dest;
+    if (toEnd) {
+      try { dest = await this.g(at(`${AI_ROOT}/${f.cat}/_終了`) + '?$select=id'); }
+      catch (e) {
+        if (!/\(404\)/.test(e.message || '')) throw e;
+        dest = await this.g(at(`${AI_ROOT}/${f.cat}`) + ':/children', { method: 'POST', body: JSON.stringify({ name: '_終了', folder: {}, '@microsoft.graph.conflictBehavior': 'fail' }) });
+      }
+    } else dest = await this.g(at(`${AI_ROOT}/${f.cat}`) + '?$select=id');
+    try { await this.g(`/drives/${drive}/items/${src.id}`, { method: 'PATCH', body: JSON.stringify({ parentReference: { id: dest.id } }) }); }
+    catch (e) { if (/\(409\)/.test(e.message || '')) throw new Error(`移す先に同じ名前のフォルダがあります(${f.name})`); throw e; }
+    return `${AI_ROOT}/${f.cat}/${toEnd ? '_終了/' : ''}${f.name}`;
+  },
+  // 移した後に、棚のファイルの path と、リストの Place を新しい場所に直す
+  async fixPaths(from, to) {
+    const a = from.replace(/^デスクトップ\//, '') + '/', b = to.replace(/^デスクトップ\//, '') + '/';
+    const sh = CFG.shelf[ls.get('me')];
+    if (sh) {
+      const j = await this.g(`/drives/${sh.drive}/root:/${encPath(sh.base + sh.file)}`);
+      const r = await fetch(j['@microsoft.graph.downloadUrl'], { cache: 'no-store' });
+      if (!r.ok) throw new Error('棚のファイルを読めませんでした');
+      const shelf = await r.json();
+      let n = 0;
+      (shelf.docs || []).forEach(x => { if (x.drive === 'me' && x.path && x.path.startsWith(from + '/')) { x.path = to + x.path.slice(from.length); n++; } });
+      if (n) await this.g(`/drives/${sh.drive}/root:/${encPath(sh.base + sh.file)}:/content`, { method: 'PUT', body: JSON.stringify(shelf, null, 2) });
+    }
+    const { sid, docs: lid } = await this.ids();
+    for (const x of S.docs) {
+      if (!x.place || !x.place.startsWith(a)) continue;
+      const np = b + x.place.slice(a.length);
+      if (!String(x.id).startsWith('f:') && lid) await this.g(`/sites/${sid}/lists/${lid}/items/${x.id}/fields`, { method: 'PATCH', body: JSON.stringify({ Place: np }) });
+      x.place = np;
+      if (x.itemPath && x.driveId === 'me') x.itemPath = to + x.itemPath.slice(from.length);
+      docCache.delete(x.id);
+    }
   },
   async content(d) {
     if (!d.driveId || (!d.itemId && !d.itemPath)) throw new Error('資料の場所が登録されていません');
@@ -567,6 +646,7 @@ function renderDocs() {
       <div class="hero"><div class="d">${x.day ? fmtDay(x.day) : ''}${x.project ? ' ・ ' + esc(x.project) : ''}</div><div class="lead">${esc(x.title)}</div></div>
       ${x.points ? `<h2 class="sec">要点</h2><div class="box">${linesHtml(x.points)}</div>` : ''}
       ${x.think ? `<h2 class="sec">考えること</h2><div class="box">${linesHtml(x.think)}</div>` : ''}
+      ${FOLDER_LINK}
       <h2 class="sec">資料</h2><div class="viewer" id="viewer"><div class="empty">資料を開いています…</div></div>
       ${x.place ? `<div class="foot">置き場所:${esc(x.place)}</div>` : ''}`;
   }
@@ -604,6 +684,19 @@ function renderDocs() {
     <div class="foot">資料はClaudeが作った時に棚に入れます</div>`;
 }
 const docCache = new Map();
+// 資料の入ったフォルダを開くボタン(同じ件のほかのファイルも見られる。v23)。場所が分かってから出す
+const FOLDER_LINK = `<a class="chip folderlink" id="folderLink" hidden target="_blank" rel="noopener">📁 フォルダを開く(同じ件のほかのファイル)</a>`;
+const folderUrls = new Map();
+async function fillFolderLink(id, x) {
+  const a = $('#folderLink');
+  if (!a || !Store.folderUrl) return;
+  try {
+    let u = folderUrls.get(id);
+    if (!u) { u = await Store.folderUrl(x); folderUrls.set(id, u); }
+    const b = $('#folderLink');
+    if (b && u && /^https:/.test(u)) { b.href = u; b.hidden = false; }
+  } catch { }
+}
 // スクリプト入りの資料の中に足す小さな道具:等倍の幅・高さを親(アプリ)に知らせ、親から言われた倍率にする
 const FRAME_HELPER = `<script>(function(){var z=1;function send(){var d=document.documentElement;d.style.zoom=1;var w=Math.max(d.scrollWidth,1),h=d.scrollHeight;d.style.zoom=z;parent.postMessage({hishoSize:{w:w,h:h}},'*');}
 addEventListener('load',function(){send();setTimeout(send,400);setTimeout(send,1500);});addEventListener('click',function(){setTimeout(send,300);});
@@ -657,6 +750,7 @@ async function showDoc(id, obj) {
   // obj:棚に入っていない資料(新着など)を開く時に渡す
   const x = obj || S.docs.find(y => y.id === id); const box = $('#viewer');
   if (!x || !box) return;
+  fillFolderLink(id, x);
   try {
     let html = docCache.get(id);
     if (!html) { html = await Store.content(x); docCache.set(id, html); }
@@ -719,12 +813,39 @@ async function setProject(name, state) {
   ds.forEach(y => (y.state = state)); clearSubs(); render();
   try {
     await Store.setProjectState(ds, state, name);
-    toast(state === '終了' ? '終了の棚に移しました' : '進行中に戻しました', state === '終了' ? () => setProject(name, '進行中') : null);
   } catch (e) {
     ds.forEach((y, i) => (y.state = old[i])); render();
     if (e instanceof NeedLogin) return renderSignin('もう一度サインインしてください');
-    toast('保存できませんでした。もう一度お試しください');
+    return toast('保存できませんでした。もう一度お試しください');
   }
+  const moved = await moveProjectFolders(ds, state === '終了');
+  toast((state === '終了' ? '終了の棚に移しました' : '進行中に戻しました') + (moved ? `(フォルダ${moved}つも移しました)` : ''), state === '終了' ? () => setProject(name, '進行中') : null);
+}
+// 終了にした時は「フォルダも _終了 に移しますか?」、戻した時は「元の場所に戻しますか?」と聞いて移す(v23)
+async function moveProjectFolders(ds, toEnd) {
+  if (!Store.foldersOf) return 0;
+  let fs;
+  try { fs = (await Store.foldersOf(ds)).filter(f => f.ended !== toEnd); }
+  catch (e) { return 0; }
+  if (!fs.length) return 0;
+  const list = fs.map(f => '・' + f.cat + '/' + f.name).join('\n');
+  const q = toEnd ? `資料の入ったフォルダも、分類の中の「_終了」フォルダに移しますか?(移すだけで、消しません)\n\n${list}`
+    : `「_終了」に移したフォルダを、元の分類のフォルダに戻しますか?\n\n${list}`;
+  if (!confirm(q)) return 0;
+  let n = 0;
+  for (const f of fs) {
+    try {
+      const to = await Store.moveFolder(f, toEnd);
+      n++;
+      try { await Store.fixPaths(f.from, to); }
+      catch (e) { toast(`フォルダは移しましたが、棚の場所を直せませんでした(${f.name})。Claudeに「棚の場所を直して」と頼んでください`); }
+    } catch (e) {
+      if (e instanceof NeedLogin) { renderSignin('もう一度サインインしてください'); return n; }
+      alert(`フォルダを移せませんでした:${f.cat}/${f.name}\n${e.message || ''}`);
+    }
+  }
+  render();
+  return n;
 }
 
 function render() {
