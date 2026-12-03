@@ -268,6 +268,60 @@ h2.sec .n{background:var(--gray-soft);color:var(--ink);border-radius:10px;paddin
 .signin h1{font-size:26px;margin:0;letter-spacing:.1em}
 .signin p{color:var(--sub);margin:0;font-size:14px}
 .signin .btn{flex:none;width:100%;max-width:320px;margin-top:10px}
+
+/* パソコンの画面(幅1000px以上)。スマホの見た目は変えない */
+@media (min-width:1000px){
+  body{font-size:17px;padding:0 0 32px 210px}
+  .wrap{max-width:1200px;padding:0 36px}
+  .top{padding:14px 0}
+  .brand{font-size:22px}
+  .today{font-size:15px}
+  /* 下のタブ → 左の縦メニュー */
+  .tabs{top:0;bottom:0;right:auto;width:210px;border-top:0;border-right:1px solid var(--line);padding:84px 0 0}
+  .tabs .wrap{flex-direction:column;gap:4px;padding:0 12px;max-width:none}
+  .tabs button{flex:none;height:54px;flex-direction:row;justify-content:flex-start;gap:12px;padding:0 16px;font-size:16px;border-radius:12px}
+  .tabs button:hover{background:var(--gray-soft)}
+  .tabs button.on{background:var(--gray-soft)}
+  .tabs button.on:before{top:12px;bottom:12px;left:0;width:4px;height:auto;border-radius:0 3px 3px 0}
+  .tabs .badge{position:static;margin-left:auto}
+  .fab{right:40px;bottom:40px}
+  .toast{bottom:40px;left:calc(50% + 105px)}
+  /* 追加の画面は下からではなく中央に */
+  .sheet{left:calc(50% + 105px - 300px);right:auto;width:600px;bottom:auto;top:50%;border-radius:22px;transform:translateY(-40%);opacity:0;pointer-events:none;transition:opacity .2s,transform .2s}
+  .sheet.on{transform:translateY(-50%);opacity:1;pointer-events:auto}
+  .sheet .grip{display:none}
+  /* 一覧は2列に並べる */
+  .list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+  .card.gone{margin-top:0}
+  .tiles{grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px}
+  .icons{grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:14px}
+  /* 文字を一回り大きく */
+  h2.sec{font-size:17px;margin:28px 4px 12px}
+  .title{font-size:18px}
+  .note{font-size:15px}
+  .hero{padding:26px 28px}
+  .hero .lead{font-size:21px}
+  .tile{padding:16px 12px}
+  .tile .v{font-size:38px}
+  .tile .l{font-size:14px}
+  .box{padding:18px 22px}
+  .box li,.box p{font-size:16px}
+  .rec{padding:16px 20px}
+  .rec .d{font-size:17px}
+  .rec .lead{font-size:15px}
+  .ico .g{font-size:38px}
+  .ico .t{font-size:15px}
+  .ico .s{font-size:12px}
+  .chip{height:42px;font-size:15px}
+  .docframe{height:calc(100vh - 190px)}
+  /* 1件ずつの画面は読みやすい幅で中央に */
+  .talkhead,.prog,.progn,.talkcard,.bubble,.talkbtns{max-width:760px;margin-left:auto;margin-right:auto}
+  .bubble{margin-top:16px}
+  .ttitle{font-size:24px}
+  .tnote{font-size:17px}
+  .fres{font-size:17px}
+  .mwho{font-size:13px}
+}
 </style>
 </head>
 <body>
@@ -314,9 +368,9 @@ h2.sec .n{background:var(--gray-soft);color:var(--ink);border-radius:10px;paddin
 
 <div class="toast" id="toast"><span id="toastMsg"></span><button id="toastAct" hidden>戻す</button></div>
 
-<script src="insight.js?v=21"></script>
-<script src="inbox.js?v=21"></script>
-<script src="meeting.js?v=21"></script>
-<script src="app.js?v=21"></script>
+<script src="insight.js?v=22"></script>
+<script src="inbox.js?v=22"></script>
+<script src="meeting.js?v=22"></script>
+<script src="app.js?v=22"></script>
 </body>
 </html>
