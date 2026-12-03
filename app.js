@@ -268,8 +268,53 @@ const Graph = {
   async itemOf(d) {
     if (!d.driveId || (!d.itemId && !d.itemPath)) throw new Error('資料の場所が登録されていません');
     const drive = d.driveId === 'me' ? await this.ownDrive() : d.driveId;
-    const it = await this.g((d.itemPath ? `/drives/${drive}/root:/${encPath(d.itemPath)}` : `/drives/${drive}/items/${d.itemId}`) + '?$select=id,name,parentReference');
-    return { drive, it };
+    const sel = '?$select=id,name,parentReference';
+    try { return { drive, it: await this.g((d.itemPath ? `/drives/${drive}/root:/${encPath(d.itemPath)}` : `/drives/${drive}/items/${d.itemId}`) + sel) }; }
+    catch (e) {
+      if (!/\(404\)/.test(e.message || '')) throw e;
+      const f = await this.relocate(d);
+      if (!f) throw e;
+      return { drive: f.drive, it: await this.g(`/drives/${f.drive}/items/${f.id}` + sel) };
+    }
+  },
+  // 資料がフォルダごと別の場所へ移されて見つからない時(404)、同じ名前のファイルを探す(2026-12-03 v24)
+  // 本人のOneDrive → 登録されたドライブ の順。同じ名前で、場所の終わりのフォルダ名も同じものを選ぶ。見つかればリストの行も直す
+  async relocate(d) {
+    const name = (d.itemPath || d.place || '').split('/').pop();
+    if (!name || !/\.\w+$/.test(name)) return null;
+    const dirs = (d.itemPath || d.place).split('/').slice(0, -1);
+    const own = await this.ownDrive();
+    const drives = [...new Set([own, d.driveId === 'me' ? own : d.driveId])];
+    for (const drive of drives) {
+      let hits;
+      try { hits = (await this.g(`/drives/${drive}/root/search(q='${encodeURIComponent(name.replace(/'/g, "''"))}')?$top=50&$select=id,name,parentReference`)).value || []; }
+      catch (e) { if (e instanceof NeedLogin) throw e; continue; }
+      hits = hits.filter(h => h.name === name);
+      if (!hits.length) continue;
+      // 検索結果には場所が付かないことがあるので、1件ずつ聞き直して、元の場所と終わりのフォルダ名が多く重なるものを選ぶ
+      let best = null, bestN = -1;
+      for (const h of hits.slice(0, 5)) {
+        let p = h.parentReference && h.parentReference.path;
+        if (!p) try { p = (await this.g(`/drives/${drive}/items/${h.id}?$select=parentReference`)).parentReference.path; } catch { p = ''; }
+        const hd = decodeURIComponent(String(p || '').replace(/^\/drives?(\/[^/]+)?\/root:\/?/, '')).split('/');
+        let n = 0;
+        while (n < dirs.length && n < hd.length && dirs[dirs.length - 1 - n] === hd[hd.length - 1 - n]) n++;
+        if (n > bestN) { bestN = n; best = { drive, id: h.id, path: hd.join('/') + '/' + name }; }
+      }
+      if (best) {
+        // リスト「秘書の資料」の行なら、次から迷わないように直しておく(棚のファイルの行は直さない)
+        if (!String(d.id).startsWith('f:') && !d.itemPath) {
+          try {
+            const { sid, docs: lid } = await this.ids();
+            const place = best.path.replace(/^デスクトップ\//, '');
+            await this.g(`/sites/${sid}/lists/${lid}/items/${d.id}/fields`, { method: 'PATCH', body: JSON.stringify({ DriveId: best.drive, ItemId: best.id, Place: place }) });
+            d.driveId = best.drive; d.itemId = best.id; d.place = place;
+          } catch (e) { if (e instanceof NeedLogin) throw e; }
+        }
+        return best;
+      }
+    }
+    return null;
   },
   // 資料の入ったフォルダを、OneDrive(ブラウザ)で開く場所
   async folderUrl(d) {
@@ -343,7 +388,15 @@ const Graph = {
   async content(d) {
     if (!d.driveId || (!d.itemId && !d.itemPath)) throw new Error('資料の場所が登録されていません');
     const drive = d.driveId === 'me' ? await this.ownDrive() : d.driveId;
-    const j = await this.g(d.itemPath ? `/drives/${drive}/root:/${encPath(d.itemPath)}` : `/drives/${drive}/items/${d.itemId}`);
+    let j;
+    try { j = await this.g(d.itemPath ? `/drives/${drive}/root:/${encPath(d.itemPath)}` : `/drives/${drive}/items/${d.itemId}`); }
+    catch (e) {
+      // 見つからない(フォルダごと移された)時は、同じ名前のファイルを探して開く(v24)
+      if (!/\(404\)/.test(e.message || '')) throw e;
+      const f = await this.relocate(d);
+      if (!f) throw new Error('資料が元の場所にありません(移動か削除された可能性があります)');
+      j = await this.g(`/drives/${f.drive}/items/${f.id}`);
+    }
     const url = j['@microsoft.graph.downloadUrl'];
     if (!url) throw new Error('資料を開けませんでした');
     const r = await fetch(url);
