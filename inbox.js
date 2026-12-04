@@ -135,11 +135,12 @@ const Inbox = {
   listHtml() {
     if (!this.has()) return '';
     const n = this.items.length;
+    const na = n ? this.autoPlan().go.length : 0;
     return `<h2 class="sec">新着(自動) <span class="n">${n}</span></h2>
-      <div class="ibtns"><button class="chip" data-iact="search">${this.busy ? '探しています…' : '↻ 今すぐ探す'}</button><button class="chip" data-iact="browse">＋ 資料を足す</button></div>
+      <div class="ibtns"><button class="chip" data-iact="search">${this.busy ? '探しています…' : '↻ 今すぐ探す'}</button><button class="chip" data-iact="browse">＋ 資料を足す</button>${na ? `<button class="chip autobtn" data-iact="auto">${this.sorting ? '振り分けています…' : `⚡ 自動で振り分ける(${na}件)`}</button>` : ''}</div>
       ${this.err ? `<div class="banner">${esc(this.err)}</div>` : ''}
       <div class="list">${this.items.slice(0, 8).map(x => `<button class="rec doc inew" data-inew="${esc(x.id)}"><div class="d"><span class="tag newtag">新着</span> ${esc(x.title)}</div>
-        <div class="lead">${fmtDay(x.day)} ・ ${esc(x.label)}${x.sub ? ' / ' + esc(x.sub) : ''}</div>${(g => g ? `<div class="lead">→ ${esc(g.project || g.shelf)}${g.isNew ? '(新しく作る)' : ''}</div>` : '')(this.guess(x))}</button>`).join('')
+        <div class="lead">${fmtDay(x.day)} ・ ${esc(x.label)}${x.sub ? ' / ' + esc(x.sub) : ''}</div>${this.hasVer(x) ? '<div class="lead">版つき:自動では入れません(開いて選ぶ)</div>' : (g => g ? `<div class="lead">→ ${esc(g.project || g.shelf)}${g.isNew ? '(新しく作る)' : ''}</div>` : '')(this.guess(x))}</button>`).join('')
         || `<div class="empty" style="padding:12px 0;font-size:14px">${this.searched ? `最近${INBOX_DAYS}日の新しいHTMLはありません` : '探しています…'}</div>`}</div>
       ${n ? `<div class="foot" style="margin-top:6px">${n > 8 ? `ほかに${n - 8}件。保管か見送りをすると次が出ます。` : ''}横にすべらせると見送ります(見送った資料は「過去の記録」で見られます)</div>` : ''}`;
   },
@@ -169,16 +170,20 @@ const Inbox = {
       <h2 class="sec">資料</h2><div class="viewer" id="viewer"><div class="empty">資料を開いています…</div></div>
       ${x.place ? `<div class="foot">置き場所:${esc(x.place)}</div>` : ''}`;
   },
+  // 棚に1件入れる(手で選んだ時と、自動で振り分ける時の共通)
+  async store(x, shelf, project) {
+    const d = { title: x.title, shelf, project: shelf === 'プロジェクト' ? project : '', state: '進行中', day: x.day, driveId: x.driveId, itemId: x.itemId, place: x.place };
+    const id = DEMO ? 'd' + Date.now() + Math.random().toString(36).slice(2, 6) : await Graph.addDoc(d);
+    S.docs.push({ id, ...d, points: '', think: '' });
+  },
   async keep(x, shelf) {
     let project = '';
     if (shelf === 'プロジェクト') {
       project = ($('#iNewProj').value || '').trim() || (this.pick && this.pick.project) || '';
       if (!project) return toast('プロジェクト名を選ぶか入れてください');
     }
-    const d = { title: x.title, shelf, project, state: '進行中', day: x.day, driveId: x.driveId, itemId: x.itemId, place: x.place };
     try {
-      const id = DEMO ? 'd' + Date.now() : await Graph.addDoc(d);
-      S.docs.push({ id, ...d, points: '', think: '' });
+      await this.store(x, shelf, project);
       this.done(x); toast(shelf === 'プロジェクト' ? `「${project}」に保管しました` : `${shelf}に保管しました`);
     } catch (e) {
       if (e instanceof NeedLogin) return renderSignin('もう一度サインインしてください');
@@ -260,6 +265,9 @@ const Inbox = {
       const [shelf, project] = best.k.split('\t');
       return { shelf, project, why: '同じフォルダの資料を、前に' + (project ? `「${project}」` : shelf) + 'に保管しています' };
     }
+    // 名前かフォルダに「週報」「月報」が入っていれば、その棚(v25。新しいプロジェクト「週報」を作らないように)
+    const rp = /週報|月報/.exec(x.name + ' ' + (x.sub || ''));
+    if (rp) return { shelf: rp[0], project: '', why: `名前から${rp[0]}と見当をつけました` };
     // ②言葉で当てる
     // 「フロー」「ガイド」のようなどこにでも出る言葉は使わない。題名との重なりは、言葉が2つ以上重なった時だけ数える
     const STOP = new Set(['資料', '提案', '検討', '会議', '作成', '確認', '相談', '一覧', '比較', '方針', '見込', '見込み', '実績', '予想', '案内', '進行中', '関連', '使い方', '作業指示書', 'フロー', 'ガイド', 'シート', 'データ', 'レポート', 'ひな形', 'html']);
@@ -284,6 +292,39 @@ const Inbox = {
     return nm ? { shelf: 'プロジェクト', project: nm, isNew: true, why: `フォルダ名から新しいプロジェクト名「${nm}」を入れました` } : null;
   },
   done(x) { this.items = this.items.filter(y => y.itemId !== x.itemId); this.pick = null; this.picked = null; goBack(); },
+
+  // ---------- 自動で振り分ける(2026-12-04 v25 本人の依頼) ----------
+  // 新着のうち、保管先の見当(guess)がついたものを、押した時にまとめて棚に入れる。
+  // 版の数字があるもの(ファイル名の _v2・_v3 など)は自動では入れない(新着に残し、本人が中身を見て選ぶ)。
+  // 見当がつかないものも新着に残す。入れる前に件数を見せて確かめる。
+  hasVer(x) { return /(?:^|[_\-\s])v\d+(?=$|[_\-\s.])/i.test(String(x.name || '').replace(/\.html?$/i, '')); },
+  autoPlan() {
+    const go = [], ver = [], none = [];
+    for (const x of this.items) {
+      if (this.hasVer(x)) { ver.push(x); continue; }
+      const g = this.guess(x);
+      if (g && g.shelf && (g.shelf !== 'プロジェクト' || g.project)) go.push({ x, g }); else none.push(x);
+    }
+    return { go, ver, none };
+  },
+  async autoSort() {
+    if (this.sorting) return;
+    const { go, ver, none } = this.autoPlan();
+    if (!go.length) return toast(ver.length ? `自動で入れられる資料はありません(版つき${ver.length}件は手で選んでください)` : '自動で入れられる資料はありません');
+    const byTo = new Map();
+    go.forEach(({ g }) => { const k = g.shelf === 'プロジェクト' ? `「${g.project}」${g.isNew ? '(新しく作る)' : ''}` : g.shelf; byTo.set(k, (byTo.get(k) || 0) + 1); });
+    const lines = [...byTo].map(([k, n]) => `・${k} ${n}件`).join('\n');
+    const rest = [ver.length ? `版つき ${ver.length}件` : '', none.length ? `見当がつかない ${none.length}件` : ''].filter(Boolean).join('、');
+    if (!confirm(`新着${go.length}件を、次のとおり棚に入れます。\n${lines}${rest ? `\n\n${rest}は新着に残します(手で選んでください)。` : ''}\n\nよろしいですか？`)) return;
+    this.sorting = true; render();
+    let ok = 0; const ng = [];
+    for (const { x, g } of go) {
+      try { await this.store(x, g.shelf, g.project); this.items = this.items.filter(y => y.itemId !== x.itemId); ok++; }
+      catch (e) { if (e instanceof NeedLogin) { this.sorting = false; return renderSignin('もう一度サインインしてください'); } ng.push(x.title); }
+    }
+    this.sorting = false; render();
+    toast(`${ok}件を棚に入れました` + (ng.length ? `。${ng.length}件は入れられませんでした` : '') + (ver.length ? `。版つき${ver.length}件は新着に残しています` : ''));
+  },
 
   // 資料を足す:場所を選び、フォルダをたどって HTML を1つ選ぶ。b は「場所の key:道のり」('' は場所の一覧)
   browseHtml(b) {
@@ -423,6 +464,7 @@ document.addEventListener('click', e => {
   const x = S.docView && S.docView.n ? Inbox.find(S.docView.n) : null;
   switch (a.dataset.iact) {
     case 'search': if (!Inbox.busy) Inbox.search(); return;
+    case 'auto': Inbox.autoSort(); return;
     case 'browse': enterSub(); S.docView = { b: '', back: S.docView }; render(); return scrollTo(0, 0);
     case 'keep': if (x) Inbox.keep(x, a.dataset.v); return;
     case 'skip': if (x) Inbox.skip(x); return;
