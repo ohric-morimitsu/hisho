@@ -522,7 +522,9 @@ function renderTodo() {
   const TOP = ['Schedule', 'Todo', 'Advice'];
   const sec = keys => r ? SECTIONS.filter(([k]) => keys.includes(k) && r[k]).map(([k, l]) => `<h2 class="sec">${l}</h2><div class="box">${linesHtml(r[k])}</div>`).join('') : '';
   const head = r ? recHead(r, true) + sec(TOP) : emptyHtml('朝のまとめはまだありません。朝に「おはよう」と話しかけると、ここにまとめが入ります。');
-  const rest = r ? sec(SECTIONS.map(x => x[0]).filter(k => !TOP.includes(k))) + (r.PhoneSync ? `<div class="foot">スマホとのそろえ:${esc(r.PhoneSync)}</div>` : '') : '';
+  // v27:ゴチャつくので、ToDo より下(まとめの残り・止まっているもの・AIの仕事)は「そのほか」に畳む(本人「今日の項目が少しゴチャついて見にくい」)
+  const restKeys = SECTIONS.map(x => x[0]).filter(k => !TOP.includes(k));
+  const rest = (r ? sec(restKeys) + (r.PhoneSync ? `<div class="foot">スマホとのそろえ:${esc(r.PhoneSync)}</div>` : '') : '') + Insight.stuckHtml(true) + Insight.aiHtml();
   return `
     ${S.stale ? '<div class="banner">つながらないため、前に読み込んだ内容を出しています。</div>' : ''}
     ${head}
@@ -532,9 +534,9 @@ function renderTodo() {
     <div class="list">${list.map(cardHtml).join('') || emptyHtml(S.filter === 'all' ? '未対応はありません' : 'この種類の未対応はありません')}</div>
     ${done.length ? `<button class="toggle" data-act="showdone">${S.showDone ? '▾' : '▸'} 完了済み(最近の${done.length}件)</button>
       ${S.showDone ? `<div class="list">${done.map(cardHtml).join('')}</div>` : ''}` : ''}
-    <div class="foot">完了・追加したものは、朝の「おはよう」で ToDo.md にそろえます</div>
-    ${rest}
-    ${Insight.stuckHtml() + Insight.aiHtml()}`;
+    ${rest ? `<button class="toggle" data-act="showmore">${S.showMore ? '▾' : '▸'} そのほか(未返信メール・送信待ち・止まっているもの など)</button>
+      ${S.showMore ? rest : ''}` : ''}
+    <div class="foot">完了・追加したものは、朝の「おはよう」で ToDo.md にそろえます</div>`;
 }
 
 // ---------- 対話で消し込む(2026-12-01) ----------
@@ -610,12 +612,13 @@ function recHead(r, live) {
   const op = open();
   const nCheck = op.filter(t => t.kind === '判断' || t.kind === '確認').length;
   const nDraft = op.filter(t => t.kind === '送信待ち').length;
-  const tiles = [
+  // 「今日」タブでは数字を3つにしぼる(v27。判断・確認・送信待ち・未対応ぜんぶは、ToDo の絞り込みの数と同じなので出さない)
+  const tiles = live ? [
     ['今日やること', r.NTodo], ['予定', r.NSched], ['未返信メール', r.NMail, r.NMail > 0],
-    live ? ['判断・確認', nCheck, false, true] : ['判断・確認', r.NCheck],
-    live ? ['送信待ち', nDraft, false, true] : ['送信待ち', r.NDraft],
-    live ? ['未対応ぜんぶ', op.length, false, true] : null,
-  ].filter(Boolean);
+  ] : [
+    ['今日やること', r.NTodo], ['予定', r.NSched], ['未返信メール', r.NMail, r.NMail > 0],
+    ['判断・確認', r.NCheck], ['送信待ち', r.NDraft],
+  ];
   return `
     <div class="hero"><div class="d">${r.day ? fmtDay(r.day) : ''} の朝のまとめ</div><div class="lead">${md(r.Lead || r.title)}</div>
       ${live && r.day !== today() ? `<div class="notice">今日のまとめはまだありません。いちばん新しい記録を出しています。</div>` : ''}</div>
@@ -1074,6 +1077,7 @@ document.addEventListener('click', e => {
     case 'undo': return setDone(card.dataset.id, false);
     case 'toggle': if (!e.target.closest('a')) card.classList.toggle('open'); return;
     case 'showdone': S.showDone = !S.showDone; return render();
+    case 'showmore': S.showMore = !S.showMore; return render();
     case 'pastback': return goBack();
     case 'docback': return goBack();
     case 'showended': S.showEnded = !S.showEnded; return render();

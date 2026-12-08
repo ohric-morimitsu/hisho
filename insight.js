@@ -58,7 +58,8 @@ const Insight = {
   },
 
   // 1. 止まっているもの
-  stuckHtml() {
+  // noCards:「今日」タブでは、上の ToDo の一覧と同じカードを2回出さない(v27)
+  stuckHtml(noCards) {
     const op = open().filter(t => t.added);
     if (!op.length) return '';
     const B = [['3日以内', a => a <= 3], ['4〜7日', a => a >= 4 && a <= 7], ['8〜14日', a => a >= 8 && a <= 14], ['15日以上', a => a >= 15]];
@@ -71,7 +72,7 @@ const Insight = {
         <div class="ibig"><b>${cnt[3][1]}</b>件が15日以上そのまま <span>(未対応 ${op.length}件・平均 ${avg}日)</span></div>
         <div class="bars">${cnt.map(([l, n], i) => `<div class="brow"><span class="bl">${l}</span><span class="bt"><i class="b${i}" style="width:${Math.round(n / max * 100)}%"></i></span><span class="bn">${n}</span></div>`).join('')}</div>
       </div>
-      ${jc.length ? `<h2 class="sec">ずっと残っている判断・確認・送信待ち</h2><div class="list">${jc.map(cardHtml).join('')}</div>` : ''}`;
+      ${jc.length && !noCards ? `<h2 class="sec">ずっと残っている判断・確認・送信待ち</h2><div class="list">${jc.map(cardHtml).join('')}</div>` : ''}`;
   },
 
   // 3. AIが代わりにやった仕事

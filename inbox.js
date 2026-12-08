@@ -131,13 +131,20 @@ const Inbox = {
       this.err = e.message || '探せませんでした';
     } finally { this.busy = false; }
     if (S.tab === 'docs') render();
+    // 見つけたら、そのまま自動で棚に入れる(v28 本人「自動で移動するように」。ボタンを押さなくてよい)
+    if (this.searched && !this.err) await this.autoSort(true);
   },
   listHtml() {
     if (!this.has()) return '';
     const n = this.items.length;
-    const na = n ? this.autoPlan().go.length : 0;
+    // v28:見つけた時に自動で棚に入れるので、ボタンは外した。入れたものは下に一覧で出す(今回開いている間だけ)
+    const plan = n ? this.autoPlan() : null;
+    const why = plan ? [plan.ver.length ? `版つき${plan.ver.length}件` : '', plan.none.length ? `見当がつかない${plan.none.length}件` : ''].filter(Boolean).join('・') : '';
+    const log = this.autoLog || [];
     return `<h2 class="sec">新着(自動) <span class="n">${n}</span></h2>
-      <div class="ibtns"><button class="chip" data-iact="search">${this.busy ? '探しています…' : '↻ 今すぐ探す'}</button><button class="chip" data-iact="browse">＋ 資料を足す</button>${na ? `<button class="chip autobtn" data-iact="auto">${this.sorting ? '振り分けています…' : `⚡ 自動で振り分ける(${na}件)`}</button>` : ''}</div>
+      <div class="ibtns"><button class="chip" data-iact="search">${this.busy ? '探しています…' : this.sorting ? '棚に入れています…' : '↻ 今すぐ探す'}</button><button class="chip" data-iact="browse">＋ 資料を足す</button></div>
+      ${log.length ? `<div class="box autolog"><div class="foot" style="text-align:left;margin:0 0 4px">⚡ 自動で棚に入れました(${log.length}件)</div>${log.map(a => `<div class="lead">${esc(a.title)} → ${esc(a.to)}</div>`).join('')}</div>` : ''}
+      ${why ? `<div class="foot" style="text-align:left;margin:4px 0 0">${why}は自動では入れません。開いて選んでください</div>` : ''}
       ${this.err ? `<div class="banner">${esc(this.err)}</div>` : ''}
       <div class="list">${this.items.slice(0, 8).map(x => `<button class="rec doc inew" data-inew="${esc(x.id)}"><div class="d"><span class="tag newtag">新着</span> ${esc(x.title)}</div>
         <div class="lead">${fmtDay(x.day)} ・ ${esc(x.label)}${x.sub ? ' / ' + esc(x.sub) : ''}</div>${this.hasVer(x) ? '<div class="lead">版つき:自動では入れません(開いて選ぶ)</div>' : (g => g ? `<div class="lead">→ ${esc(g.project || g.shelf)}${g.isNew ? '(新しく作る)' : ''}</div>` : '')(this.guess(x))}</button>`).join('')
@@ -307,23 +314,31 @@ const Inbox = {
     }
     return { go, ver, none };
   },
-  async autoSort() {
+  // silent:見つけた時に自動で動く時(v28)。確かめの画面を出さず、入れたものは新着の上の一覧と短い知らせで伝える
+  async autoSort(silent) {
     if (this.sorting) return;
     const { go, ver, none } = this.autoPlan();
-    if (!go.length) return toast(ver.length ? `自動で入れられる資料はありません(版つき${ver.length}件は手で選んでください)` : '自動で入れられる資料はありません');
-    const byTo = new Map();
-    go.forEach(({ g }) => { const k = g.shelf === 'プロジェクト' ? `「${g.project}」${g.isNew ? '(新しく作る)' : ''}` : g.shelf; byTo.set(k, (byTo.get(k) || 0) + 1); });
-    const lines = [...byTo].map(([k, n]) => `・${k} ${n}件`).join('\n');
-    const rest = [ver.length ? `版つき ${ver.length}件` : '', none.length ? `見当がつかない ${none.length}件` : ''].filter(Boolean).join('、');
-    if (!confirm(`新着${go.length}件を、次のとおり棚に入れます。\n${lines}${rest ? `\n\n${rest}は新着に残します(手で選んでください)。` : ''}\n\nよろしいですか？`)) return;
-    this.sorting = true; render();
-    let ok = 0; const ng = [];
-    for (const { x, g } of go) {
-      try { await this.store(x, g.shelf, g.project); this.items = this.items.filter(y => y.itemId !== x.itemId); ok++; }
-      catch (e) { if (e instanceof NeedLogin) { this.sorting = false; return renderSignin('もう一度サインインしてください'); } ng.push(x.title); }
+    if (!go.length) { if (!silent) toast(ver.length ? `自動で入れられる資料はありません(版つき${ver.length}件は手で選んでください)` : '自動で入れられる資料はありません'); return; }
+    if (!silent) {
+      const byTo = new Map();
+      go.forEach(({ g }) => { const k = g.shelf === 'プロジェクト' ? `「${g.project}」${g.isNew ? '(新しく作る)' : ''}` : g.shelf; byTo.set(k, (byTo.get(k) || 0) + 1); });
+      const lines = [...byTo].map(([k, n]) => `・${k} ${n}件`).join('\n');
+      const rest = [ver.length ? `版つき ${ver.length}件` : '', none.length ? `見当がつかない ${none.length}件` : ''].filter(Boolean).join('、');
+      if (!confirm(`新着${go.length}件を、次のとおり棚に入れます。\n${lines}${rest ? `\n\n${rest}は新着に残します(手で選んでください)。` : ''}\n\nよろしいですか？`)) return;
     }
-    this.sorting = false; render();
-    toast(`${ok}件を棚に入れました` + (ng.length ? `。${ng.length}件は入れられませんでした` : '') + (ver.length ? `。版つき${ver.length}件は新着に残しています` : ''));
+    this.sorting = true; if (S.tab === 'docs' && !S.docView) render();
+    let ok = 0; const ng = [];
+    this.autoLog = this.autoLog || [];
+    for (const { x, g } of go) {
+      try {
+        await this.store(x, g.shelf, g.project);
+        this.items = this.items.filter(y => y.itemId !== x.itemId); ok++;
+        this.autoLog.push({ title: x.title, to: g.shelf === 'プロジェクト' ? g.project + (g.isNew ? '(新しく作った)' : '') : g.shelf });
+      } catch (e) { if (e instanceof NeedLogin) { this.sorting = false; return renderSignin('もう一度サインインしてください'); } ng.push(x.title); }
+    }
+    this.sorting = false;
+    if (S.tab === 'docs' && !S.docView) render();
+    toast(`新着${ok}件を自動で棚に入れました` + (ng.length ? `。${ng.length}件は入れられませんでした` : '') + (ver.length ? `。版つき${ver.length}件は新着に残しています` : ''));
   },
 
   // 資料を足す:場所を選び、フォルダをたどって HTML を1つ選ぶ。b は「場所の key:道のり」('' は場所の一覧)
