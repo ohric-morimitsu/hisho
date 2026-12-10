@@ -128,7 +128,9 @@ const normRec = f => {
   return r;
 };
 // 資料の棚:プロジェクト(進行中→終了)と、定期の報告(週報・月報)
-const SHELVES = ['プロジェクト', '週報', '月報', 'その他'];
+const SHELVES = ['プロジェクト', '週報', '月報', 'アプリ検討', 'その他'];
+// アプリ検討の段階(2026-12-11 v30):棚のファイルの stage に書く。左から順に進む
+const STAGES = ['案だけ', '試作あり', '本運用の判断待ち', '使っている'];
 const DOC_FIELDS = 'Title,Shelf,Project,State,Day,Points,Think,DriveId,ItemId,Place';
 const normDoc = f => ({
   id: String(f.id), title: f.Title || '', shelf: SHELVES.includes(f.Shelf) ? f.Shelf : 'その他', project: f.Project || '',
@@ -141,12 +143,20 @@ const encPath = p => String(p).split('/').map(encodeURIComponent).join('/');
 const AI_ROOT = 'デスクトップ/99.森光専用（非公開）/12.AI作成資料';
 // 棚のファイルの1件 → 画面で使う形
 const normShelf = (x, sh) => ({
-  id: 'f:' + (x.path || x.title), title: x.title || '', shelf: SHELVES.includes(x.shelf) ? x.shelf : 'その他', project: x.project || '',
+  id: 'f:' + (x.shelf === 'アプリ検討' ? 'app:' : '') + (x.path || x.title), title: x.title || '', shelf: SHELVES.includes(x.shelf) ? x.shelf : 'その他', project: x.project || '',
   state: x.state === '終了' ? '終了' : '進行中', day: x.day || null, points: x.points || '', think: x.think || '',
+  stage: STAGES.includes(x.stage) ? x.stage : '', also: Array.isArray(x.also) ? x.also : [],
   // drive が "me" の資料は本人のOneDrive(一番上からの path。例:デスクトップ/99.森光専用（非公開）/12.AI作成資料/…)。2026-12-02 追加
-  ...(x.drive === 'me'
+  // アプリ検討は、まだ資料の無い案もあるので path が空でもよい(v30)
+  ...(!x.path ? { driveId: '', itemPath: '', place: '' }
+    : x.drive === 'me'
     ? { driveId: 'me', itemPath: x.path, place: x.path.replace(/^デスクトップ\//, '') }
     : { driveId: sh.drive, itemPath: sh.base + x.path, place: 'オーリックAI_共通/' + x.path }),
+});
+// 月報の総まとめを画面で使う形にする(id は 'sum' に固定。開いている画面が版の更新で迷子にならないように)
+const sumDoc = (path, ver, day) => ({
+  id: 'sum', summary: true, ver, title: '月報 総まとめ', shelf: '月報', project: '', state: '進行中', day, points: '', think: '',
+  driveId: 'me', itemPath: path, place: path.replace(/^デスクトップ\//, ''),
 });
 
 const Graph = {
@@ -214,16 +224,17 @@ const Graph = {
     // 資料の棚が無くても、ToDo・記録はいつもどおり出す(棚はアプリの権限では作れないことがあるため)
     let ids = await this.ids();
     if (!ids.docs) { ls.set('ids', null); ids = await this.ids(); }
-    const [t, r, d, f] = await Promise.all([
+    const [t, r, d, f, sm] = await Promise.all([
       this.all(ids.todo, 'Title,Kind,Due,Note,Source,Link,Added,Done,DoneAt'),
       ids.rec ? this.all(ids.rec, ['Title', 'Day', ...REC_TEXT, 'NSched', 'NTodo', 'NMail', 'NCheck', 'NDraft'].join(',')) : [],
       ids.docs ? this.all(ids.docs, DOC_FIELDS) : [],
       this.shelfFile().catch(() => null), // 棚のファイルが読めない時も、ほかはいつもどおり出す
+      this.summary().catch(() => null), // 月報の総まとめ(いちばん新しい版)。見つからない時は出さない(v29)
     ]);
     const rows = d.map(normDoc);
     const stateRows = rows.filter(x => x.place === STATE_MARK);
     const fileDocs = f || [];
-    const inFile = new Set(fileDocs.map(x => x.place));
+    const inFile = new Set(fileDocs.map(x => x.place).filter(Boolean)); // 場所の無い案(アプリ検討)で、リストの行を消さないように
     // 棚のファイルにある資料は、リストに同じものがあってもファイルのほうを使う
     // 「見送る」にした新着の印の行(Place='#skip:…')は棚に出さない(inbox.js が使う)
     const skips = rows.filter(x => x.place.startsWith('#skip:')).map(x => x.place.slice(6));
@@ -233,7 +244,21 @@ const Graph = {
     // アプリで「終了にする/戻す」を押したプロジェクトは、その記録を優先する
     const st = new Map(stateRows.map(x => [x.project, x]));
     docs.forEach(x => { const s = st.get(x.project); if (s && x.shelf === 'プロジェクト') x.state = s.state; });
+    if (sm) docs.push(sm);
     return { todos: t.map(normTodo), recs: r.map(normRec), docs, stateRows };
+  },
+  // 月報の総まとめ(2026-12-11 v29):12.AI作成資料 の「月報（売上…」フォルダから、月報_総まとめ_vN.html のいちばん大きい N を選ぶ。
+  // 棚に登録しなくても、新しい版を置けば自動でそれが開く
+  async summary() {
+    const own = await this.ownDrive();
+    const kids = (await this.g(`/drives/${own}/root:/${encPath(AI_ROOT)}:/children?$select=name,folder&$top=200`)).value || [];
+    const fd = kids.find(k => k.folder && /月報[（(]売上/.test(k.name));
+    if (!fd) return null;
+    const dir = AI_ROOT + '/' + fd.name;
+    const fs = (await this.g(`/drives/${own}/root:/${encPath(dir)}:/children?$select=name,file,lastModifiedDateTime&$top=200`)).value || [];
+    let best = null, bv = -1;
+    fs.forEach(x => { const m = x.file && x.name.match(/^月報_総まとめ_v(\d+)\.html$/); if (m && +m[1] > bv) { bv = +m[1]; best = x; } });
+    return best ? sumDoc(dir + '/' + best.name, bv, jstDay(Date.parse(best.lastModifiedDateTime))) : null;
   },
   // 棚のファイル(資料の棚.json)を読む。サインインした人の分が無ければ空
   async shelfFile() {
@@ -242,7 +267,7 @@ const Graph = {
     const j = await this.g(`/drives/${sh.drive}/root:/${encPath(sh.base + sh.file)}`);
     const r = await fetch(j['@microsoft.graph.downloadUrl'], { cache: 'no-store' });
     if (!r.ok) throw new Error('棚のファイルを読めませんでした');
-    return ((await r.json()).docs || []).filter(x => x.title && x.path).map(x => normShelf(x, sh));
+    return ((await r.json()).docs || []).filter(x => x.title && (x.path || x.shelf === 'アプリ検討')).map(x => normShelf(x, sh));
   },
   // プロジェクトを終了にする/進行中に戻す。リストに「状態の行」を1つ持ち、そこに書く
   async setProjectState(docs, state, project) {
@@ -458,12 +483,17 @@ const Demo = (() => {
     doc(204, '週報', '', '進行中', -1, '週報(見本)', '今週の動きを3行で', ''),
     doc(205, '月報', '', '進行中', -20, '月報(見本)', '先月の数字のまとめ', ''),
     doc(206, 'プロジェクト', '展示会の出展', '終了', -40, '展示会 ふり返り', '来場は予定どおり', ''),
+    sumDoc('デスクトップ/見本/月報_総まとめ_v9.html', 9, d(0)),
+    { ...doc(207, 'アプリ検討', '', '進行中', -2, '見本:研修をスマホで', '教材を章ごとに読み、確認テストに答える', '誰が使うか'), stage: '試作あり', also: ['見本の資料A', '見本の資料B'] },
+    { ...doc(208, 'アプリ検討', '', '進行中', -9, '見本:出張の段取り', '経路・宿・予定をまとめる', '既にあるサービスで足りないか'), stage: '案だけ', driveId: '', itemId: '', place: '' },
   ];
   const sample = t => `<!doctype html><meta charset="utf-8"><title>${t}</title><style>body{font-family:sans-serif;background:#e4e4e4;margin:0}.page{width:210mm;min-height:120mm;margin:10mm auto;background:#fff;padding:12mm 14mm}h1{border-left:3mm solid #c40e24;padding-left:4mm}</style><div class="page"><h1>${t}</h1><p>ここに資料(A4のHTML)がそのまま出ます。これは見本です。</p><p><a href="https://example.com">外のリンクは新しいタブで開きます</a></p></div>`;
+  // 総まとめの見本:スクリプトで描き、押すと画面いっぱいの窓(position:fixed)が出る形
+  const sampleSum = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>月報 総まとめ(見本)</title><style>body{font-family:sans-serif;margin:0;padding:12px;background:#f6f5f2}.c{background:#fff;border-radius:12px;padding:14px;margin:10px 0;height:180px}#m{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5)}#m div{background:#fff;margin:10vh 16px;padding:20px;border-radius:12px}</style><h1 id="h"></h1><div id="cs"></div><div id="m"><div>くわしい中身(見本)<br><button onclick="m.style.display='none'">閉じる</button></div></div><script>h.textContent='月報 総まとめ(見本) 幅'+innerWidth;for(let i=1;i<=8;i++){const c=document.createElement('div');c.className='c';c.innerHTML='カード'+i+' <button>くわしく</button>';c.querySelector('button').onclick=()=>m.style.display='block';cs.appendChild(c);}<\/script>`;
   return {
     async load() { await new Promise(r => setTimeout(r, 250)); return { todos: todos.map(x => ({ ...x })), recs, docs: docs.map(x => ({ ...x })) }; },
     async setProjectState(list, state) { list.forEach(x => { const o = docs.find(y => y.id === x.id); if (o) o.state = state; }); },
-    async content(x) { await new Promise(r => setTimeout(r, 200)); return sample(x.title); },
+    async content(x) { await new Promise(r => setTimeout(r, 200)); return x.summary ? sampleSum : sample(x.title); },
     async setDone(id, done) { const t = todos.find(x => x.id === id); t.done = done; t.doneAt = done ? new Date().toISOString() : null; },
     async add(t) { const id = String(++n); todos.push({ id, ...t, source: 'スマホで追加', link: '', added: today(), done: false, doneAt: null }); return id; },
   };
@@ -692,18 +722,33 @@ function projCard(p) {
     ${th ? `<div class="think"><b>考えること</b>${esc(th.split(/\r?\n/).slice(0, 2).join(' / '))}</div>` : ''}
     <div class="nums"><span>資料<b>${p.docs.length}</b></span><span>最新<b>${p.docs[0].day ? fmtDay(p.docs[0].day) : '–'}</b></span></div></button>`;
 }
+// アプリ検討のカード(v30):名前・段階・要点の1行目・考えることの1行目
+function appCard(x) {
+  const th = (x.think || '').split(/\r?\n/)[0];
+  return `<button class="rec appidea" data-doc="${esc(x.id)}"><div class="d">${x.stage ? `<span class="tag st-${esc(x.stage)}">${esc(x.stage)}</span> ` : ''}${esc(x.title)}</div>
+    ${x.points ? `<div class="lead">${esc(x.points.split(/\r?\n/)[0])}</div>` : ''}
+    ${th ? `<div class="think"><b>考えること</b>${esc(th)}</div>` : ''}</button>`;
+}
 function renderDocs() {
   const v = S.docView;
   if (v && v.n) return Inbox.viewHtml(v.n); // 新着・手動で選んだ資料(inbox.js)
   if (v && v.b != null) return Inbox.browseHtml(v.b); // 資料を足す:フォルダをたどる(inbox.js)
   if (v && v.d) {
     const x = S.docs.find(y => y.id === v.d);
+    // 総まとめは見出しを小さくして、残りを全部ダッシュボードに使う(v29)
+    if (x && x.summary) return `<div class="sumhead"><button class="back" data-act="docback">‹ ${esc(v.from || '資料')}</button>
+      <span>月報 <b>${v.ver === 'board' ? '取締役・社長用' : '部門長用'}</b> v${x.ver}${x.day ? ' ・ ' + fmtDay(x.day) + ' 更新' : ''}</span></div>
+      <div class="viewer" id="viewer"><div class="empty">月報を開いています…</div></div>
+      ${FOLDER_LINK}`;
     if (x) return `<button class="back" data-act="docback">‹ ${esc(v.from || '資料')}</button>
       <div class="hero"><div class="d">${x.day ? fmtDay(x.day) : ''}${x.project ? ' ・ ' + esc(x.project) : ''}</div><div class="lead">${esc(x.title)}</div></div>
       ${x.points ? `<h2 class="sec">要点</h2><div class="box">${linesHtml(x.points)}</div>` : ''}
       ${x.think ? `<h2 class="sec">考えること</h2><div class="box">${linesHtml(x.think)}</div>` : ''}
-      ${FOLDER_LINK}
-      <h2 class="sec">資料</h2><div class="viewer" id="viewer"><div class="empty">資料を開いています…</div></div>
+      ${x.stage ? `<h2 class="sec">段階</h2><div class="stages">${STAGES.map(s => `<span class="${s === x.stage ? 'on' : ''}">${esc(s)}</span>`).join('')}</div>` : ''}
+      ${x.also && x.also.length ? `<h2 class="sec">ほかの資料</h2><div class="box">${linesHtml(x.also.join('\n'))}</div>` : ''}
+      ${x.itemPath || x.itemId ? `${FOLDER_LINK}
+      <h2 class="sec">資料</h2><div class="viewer" id="viewer"><div class="empty">資料を開いています…</div></div>`
+      : '<div class="empty" style="padding:16px 0">まだ資料はありません。中身を決める時にClaudeに相談してください</div>'}
       ${x.place ? `<div class="foot">置き場所:${esc(x.place)}</div>` : ''}`;
   }
   if (v && v.p) {
@@ -721,18 +766,35 @@ function renderDocs() {
   }
   const act = projects('進行中');
   const ended = projects('終了');
-  const reg = S.docs.filter(x => x.shelf !== 'プロジェクト' && x.shelf !== '月報').sort(byDay).slice(0, 30);
+  const reg = S.docs.filter(x => !['プロジェクト', '月報', 'アプリ検討'].includes(x.shelf)).sort(byDay).slice(0, 30);
+  // アプリ検討(v30):アプリにしたい案を、段階の進んでいる順→新しい順に
+  const apps = S.docs.filter(x => x.shelf === 'アプリ検討').sort(byDay)
+    .sort((a, b) => STAGES.indexOf(b.stage) - STAGES.indexOf(a.stage));
+  const appHtml = `<h2 class="sec">アプリ検討 <span class="n">${apps.length}</span></h2>
+    ${apps.length ? `<div class="list">${apps.map(appCard).join('')}</div>` : emptyHtml('アプリにしたい案はまだありません')}`;
   // 月報は部署ごと(ICON_OF の順)に、同じ部署は月次を先・年次をあと、新しい順
   const dep = x => { const i = ICON_OF.findIndex(([re]) => re.test(x.title || '')); return i < 0 ? 99 : i; };
-  const mon = S.docs.filter(x => x.shelf === '月報').sort(byDay).slice(0, 30)
+  const mon = S.docs.filter(x => x.shelf === '月報' && !x.summary).sort(byDay).slice(0, 30)
     .sort((a, b) => dep(a) - dep(b) || (/年次/.test(a.title) - /年次/.test(b.title)));
+  // 月報は総まとめ(いちばん新しい版)を、部門長用と取締役・社長用の2枚にして一番上に(v31)。
+  // 前の部署別の月報は、いったん画面に出さない(棚の行は残してある。mon と showoldmon は戻す時のために残す)
+  const sum = S.docs.find(x => x.summary);
+  const sumCard = (ver, g, name, lead) => `<button class="rec sumcard${ver === 'board' ? ' board' : ''}" data-doc="${esc(sum.id)}" data-ver="${ver}">
+      <span class="g">${g}</span><span class="b"><span class="d">${name}</span>
+      <span class="lead">${lead}</span>
+      <span class="nums"><span>版<b>v${sum.ver}</b></span><span>更新<b>${sum.day ? fmtDay(sum.day) : '–'}</b></span></span></span>
+      <span class="go">開く ›</span></button>`;
+  const monHtml = `<h2 class="sec">月報</h2>${sum ? `<div class="sumpair">
+      ${sumCard('all', '📊', '部門長用', '売上・利益・資金を、全社と部門ごとに。前年同月から利益が動いた理由も')}
+      ${sumCard('board', '🏛', '取締役・社長用', '部門長用の中身に、損益の科目の詳細と、取引先・請求書までの中身を加えた版')}</div>`
+    : `<div class="empty" style="padding:16px 0">総まとめが見つかりません(12.AI作成資料 の「月報（売上・損益・資金）」フォルダ)</div>`}`;
   return `
     ${S.stale ? '<div class="banner">つながらないため、前に読み込んだ内容を出しています。</div>' : ''}
+    ${monHtml}
     ${Inbox.listHtml()}
     <h2 class="sec">進行中のプロジェクト <span class="n">${act.length}</span></h2>
     <div class="list">${act.map(projCard).join('') || emptyHtml('進行中のプロジェクトの資料はありません')}</div>
-    <h2 class="sec">月報 <span class="n">${mon.length}</span></h2>
-    ${mon.length ? `<div class="icons">${mon.map(monIcon).join('')}</div>` : '<div class="empty" style="padding:16px 0">月報はまだありません</div>'}
+    ${appHtml}
     ${reg.length ? `<h2 class="sec">週報・その他 <span class="n">${reg.length}</span></h2>
     <div class="list">${reg.map(x => docRow(x, true)).join('')}</div>` : ''}
     ${ended.length ? `<button class="toggle" data-act="showended">${S.showEnded ? '▾' : '▸'} 終了したプロジェクト(${ended.length})</button>
@@ -798,7 +860,7 @@ let frameCtl = null;
 addEventListener('message', e => {
   if (!frameCtl || !frameCtl.f.isConnected || e.source !== frameCtl.f.contentWindow) return;
   if (e.data && typeof e.data.hishoOpen === 'string') return openOut(e.data.hishoOpen);
-  if (e.data && typeof e.data.hishoJump === 'number') return jumpIn(frameCtl.f, e.data.hishoJump);
+  if (e.data && typeof e.data.hishoJump === 'number') return frameCtl.f.classList.contains('full') ? null : jumpIn(frameCtl.f, e.data.hishoJump);
   const s = e.data && e.data.hishoSize;
   if (s && s.w > 0 && s.h > 0) frameCtl.onSize({ w: Math.min(s.w, 4000), h: Math.min(s.h, 60000) });
 });
@@ -826,6 +888,18 @@ async function showDoc(id, obj) {
       f.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox');
     }
     f.srcdoc = html2;
+    // 月報の総まとめは画面いっぱいのダッシュボードで、押すと窓(position:fixed)が出る。
+    // 枠を資料の高さまで伸ばすと窓が画面の外に出るので、枠は画面の高さに固定し、枠の中でスクロールする(v29)
+    if (x.summary && scripted) {
+      // 押したカードの版(部門長用=all / 取締役・社長用=board)で開く。総まとめの中の「版」の切り替え(#ver)を合わせる(v31)
+      const ver = S.docView && S.docView.ver === 'board' ? 'board' : 'all';
+      f.srcdoc = html2 + `<script>addEventListener('load',function(){var v=document.getElementById('ver');if(v&&v.value!=='${ver}'){v.value='${ver}';if(v.onchange)v.onchange();}});<\/script>`;
+      f.classList.add('full');
+      frameCtl = { f, onSize: () => { } }; // 中のリンクを外に開く知らせだけ受ける
+      const sc = document.createElement('div'); sc.className = 'scroller'; sc.appendChild(f);
+      box.innerHTML = ''; box.append(sc);
+      return;
+    }
     // A4の資料はスマホでは小さいので、「全体」(幅に合わせる)と「拡大」(そのままの大きさで横にも動かす)を切り替える
     let size = null; // スクリプト入りの資料の、等倍の幅・高さ
     const fit = () => {
@@ -1062,7 +1136,7 @@ document.addEventListener('click', e => {
   const pj = e.target.closest('[data-proj]');
   if (pj) { enterSub(); S.docView = { p: pj.dataset.proj }; render(); scrollTo(0, 0); return; }
   const dc = e.target.closest('[data-doc]');
-  if (dc) { enterSub(); S.docView = { d: dc.dataset.doc, back: S.docView, from: S.docView && S.docView.p ? S.docView.p : '資料' }; render(); scrollTo(0, 0); return; }
+  if (dc) { enterSub(); S.docView = { d: dc.dataset.doc, ver: dc.dataset.ver, back: S.docView, from: S.docView && S.docView.p ? S.docView.p : '資料' }; render(); scrollTo(0, 0); return; }
   const f = e.target.closest('[data-filter]');
   if (f) { S.filter = f.dataset.filter; render(); return; }
   const k = e.target.closest('[data-kind]');
@@ -1081,6 +1155,7 @@ document.addEventListener('click', e => {
     case 'pastback': return goBack();
     case 'docback': return goBack();
     case 'showended': S.showEnded = !S.showEnded; return render();
+    case 'showoldmon': S.showOldMon = !S.showOldMon; return render();
     case 'showskips': S.showSkips = !S.showSkips; return render();
     case 'endproj': return setProject(S.docView.p, '終了');
     case 'reopen': return setProject(S.docView.p, '進行中');
