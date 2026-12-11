@@ -251,10 +251,20 @@ const Graph = {
   // 棚に登録しなくても、新しい版を置けば自動でそれが開く
   async summary() {
     const own = await this.ownDrive();
-    const kids = (await this.g(`/drives/${own}/root:/${encPath(AI_ROOT)}:/children?$select=name,folder&$top=200`)).value || [];
-    const fd = kids.find(k => k.folder && /月報[（(]売上/.test(k.name));
-    if (!fd) return null;
-    const dir = AI_ROOT + '/' + fd.name;
+    const kidsOf = async p => ((await this.g(`/drives/${own}/root:/${encPath(p)}:/children?$select=name,folder&$top=200`)).value || []).filter(k => k.folder);
+    const isSum = n => /月報[（(]売上/.test(n);
+    // v32:「4.月報作成用（森光）…/6.月報（売上・損益・資金）」のように1段下にあっても探す
+    let dir = null;
+    const top = await kidsOf(AI_ROOT);
+    const hit = top.find(k => isSum(k.name));
+    if (hit) dir = AI_ROOT + '/' + hit.name;
+    else {
+      for (const k of top.filter(k => /月報/.test(k.name))) {
+        const sub = (await kidsOf(AI_ROOT + '/' + k.name)).find(s => isSum(s.name));
+        if (sub) { dir = AI_ROOT + '/' + k.name + '/' + sub.name; break; }
+      }
+    }
+    if (!dir) return null;
     const fs = (await this.g(`/drives/${own}/root:/${encPath(dir)}:/children?$select=name,file,lastModifiedDateTime&$top=200`)).value || [];
     let best = null, bv = -1;
     fs.forEach(x => { const m = x.file && x.name.match(/^月報_総まとめ_v(\d+)\.html$/); if (m && +m[1] > bv) { bv = +m[1]; best = x; } });
@@ -787,7 +797,7 @@ function renderDocs() {
   const monHtml = `<h2 class="sec">月報</h2>${sum ? `<div class="sumpair">
       ${sumCard('all', '📊', '部門長用', '売上・利益・資金を、全社と部門ごとに。前年同月から利益が動いた理由も')}
       ${sumCard('board', '🏛', '取締役・社長用', '部門長用の中身に、損益の科目の詳細と、取引先・請求書までの中身を加えた版')}</div>`
-    : `<div class="empty" style="padding:16px 0">総まとめが見つかりません(12.AI作成資料 の「月報（売上・損益・資金）」フォルダ)</div>`}`;
+    : `<div class="empty" style="padding:16px 0">総まとめが見つかりません(12.AI作成資料 か、その中の「月報」と付くフォルダの下の「月報（売上・損益・資金）」フォルダ)</div>`}`;
   return `
     ${S.stale ? '<div class="banner">つながらないため、前に読み込んだ内容を出しています。</div>' : ''}
     ${monHtml}
