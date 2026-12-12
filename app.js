@@ -122,7 +122,7 @@ const normTodo = f => ({
 const plain = s => (/^\s*<div/i.test(s || '') ? String(s).replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div)>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>') : s || '');
 const REC_TEXT = ['Lead', 'Schedule', 'Todo', 'Mail', 'Check', 'Drafts', 'Moves', 'Paused', 'Advice', 'PhoneSync'];
 const normRec = f => {
-  const r = { id: String(f.id), day: dayOf(f.Day), title: f.Title || '' };
+  const r = { id: String(f.id), day: dayOf(f.Day), title: f.Title || '', mod: f._mod || null };
   REC_TEXT.forEach(k => (r[k] = plain(f[k]).trim()));
   ['NSched', 'NTodo', 'NMail', 'NCheck', 'NDraft'].forEach(k => (r[k] = f[k] == null ? null : Math.round(f[k])));
   return r;
@@ -137,6 +137,7 @@ const normDoc = f => ({
   state: f.State === '終了' ? '終了' : '進行中', day: dayOf(f.Day), points: plain(f.Points).trim(), think: plain(f.Think).trim(),
   driveId: f.DriveId || '', itemId: f.ItemId || '', place: f.Place || '',
 });
+const OK_MARK = '#ok:'; // 月報の総まとめで「数字を確かめた版」の印の行(Place='#ok:19'。v34)
 const STATE_MARK = '#state'; // リスト「秘書の資料」で、プロジェクトの終了・再開を覚えておく行(Place にこの印)
 const encPath = p => String(p).split('/').map(encodeURIComponent).join('/');
 // 本人のOneDriveの、AIで作った資料の置き場所(この下を <分類>/YYYYMMDD_件名/ に分ける。2026-12-03)
@@ -154,9 +155,10 @@ const normShelf = (x, sh) => ({
     : { driveId: sh.drive, itemPath: sh.base + x.path, place: 'オーリックAI_共通/' + x.path }),
 });
 // 月報の総まとめを画面で使う形にする(id は 'sum' に固定。開いている画面が版の更新で迷子にならないように)
-const sumDoc = (path, ver, day) => ({
+const sumDoc = (path, ver, day, vers) => ({
   id: 'sum', summary: true, ver, title: '月報 総まとめ', shelf: '月報', project: '', state: '進行中', day, points: '', think: '',
   driveId: 'me', itemPath: path, place: path.replace(/^デスクトップ\//, ''),
+  vers: vers || [], // フォルダにある版(新しい順)。確認済みの前の版へ切り替えるのに使う(v34)
 });
 
 const Graph = {
@@ -218,7 +220,7 @@ const Graph = {
     let url = `/sites/${sid}/lists/${listId}/items?$top=500&$expand=fields($select=${fields})`;
     const out = [];
     while (url) { const j = await this.g(url); out.push(...j.value); url = j['@odata.nextLink']; }
-    return out.map(x => ({ ...x.fields, id: x.id }));
+    return out.map(x => ({ ...x.fields, id: x.id, _mod: x.lastModifiedDateTime || null })); // _mod:行を最後に直した時刻(v34。朝のまとめの更新時刻に使う)
   },
   async load() {
     // 資料の棚が無くても、ToDo・記録はいつもどおり出す(棚はアプリの権限では作れないことがあるため)
@@ -238,14 +240,15 @@ const Graph = {
     // 棚のファイルにある資料は、リストに同じものがあってもファイルのほうを使う
     // 「見送る」にした新着の印の行(Place='#skip:…')は棚に出さない(inbox.js が使う)
     const skips = rows.filter(x => x.place.startsWith('#skip:')).map(x => x.place.slice(6));
-    const docs = [...rows.filter(x => x.place !== STATE_MARK && !x.place.startsWith('#skip:') && !inFile.has(x.place)), ...fileDocs];
+    const docs = [...rows.filter(x => x.place !== STATE_MARK && !x.place.startsWith('#skip:') && !x.place.startsWith(OK_MARK) && !inFile.has(x.place)), ...fileDocs];
+    const okVers = rows.filter(x => x.place.startsWith(OK_MARK)).map(x => ({ v: +x.place.slice(OK_MARK.length), day: x.day, id: x.id })).filter(x => x.v > 0);
     Inbox.skips = new Set(skips);
     Inbox.skipRows = rows.filter(x => x.place.startsWith('#skip:')).sort(byDay); // 過去の記録の「見送った資料」(v18)
     // アプリで「終了にする/戻す」を押したプロジェクトは、その記録を優先する
     const st = new Map(stateRows.map(x => [x.project, x]));
     docs.forEach(x => { const s = st.get(x.project); if (s && x.shelf === 'プロジェクト') x.state = s.state; });
     if (sm) docs.push(sm);
-    return { todos: t.map(normTodo), recs: r.map(normRec), docs, stateRows };
+    return { todos: t.map(normTodo), recs: r.map(normRec), docs, stateRows, okVers };
   },
   // 月報の総まとめ(2026-12-11 v29):12.AI作成資料 の「月報（売上…」フォルダから、月報_総まとめ_vN.html のいちばん大きい N を選ぶ。
   // 棚に登録しなくても、新しい版を置けば自動でそれが開く
@@ -267,8 +270,13 @@ const Graph = {
     if (!dir) return null;
     const fs = (await this.g(`/drives/${own}/root:/${encPath(dir)}:/children?$select=name,file,lastModifiedDateTime&$top=200`)).value || [];
     let best = null, bv = -1;
-    fs.forEach(x => { const m = x.file && x.name.match(/^月報_総まとめ_v(\d+)\.html$/); if (m && +m[1] > bv) { bv = +m[1]; best = x; } });
-    return best ? sumDoc(dir + '/' + best.name, bv, jstDay(Date.parse(best.lastModifiedDateTime))) : null;
+    const vers = [];
+    fs.forEach(x => {
+      const m = x.file && x.name.match(/^月報_総まとめ_v(\d+)\.html$/); if (!m) return;
+      vers.push({ v: +m[1], day: jstDay(Date.parse(x.lastModifiedDateTime)) });
+      if (+m[1] > bv) { bv = +m[1]; best = x; }
+    });
+    return best ? sumDoc(dir + '/' + best.name, bv, jstDay(Date.parse(best.lastModifiedDateTime)), vers.sort((a, b) => b.v - a.v)) : null;
   },
   // 棚のファイル(資料の棚.json)を読む。サインインした人の分が無ければ空
   async shelfFile() {
@@ -313,8 +321,9 @@ const Graph = {
     }
   },
   // 資料がフォルダごと別の場所へ移されて見つからない時(404)、同じ名前のファイルを探す(2026-12-03 v24)
-  // 本人のOneDrive → 登録されたドライブ の順。同じ名前で、場所の終わりのフォルダ名も同じものを選ぶ。見つかればリストの行も直す
+  // 本人のOneDrive → 登録されたドライブ の順。同じ名前で、場所の終わりのフォルダ名も同じものを選ぶ。リストの行は直さない(v34。画面で知らせて、本人が押した時だけ fixPlace で直す)
   async relocate(d) {
+    if (d._moved) return d._moved;
     const name = (d.itemPath || d.place || '').split('/').pop();
     if (!name || !/\.\w+$/.test(name)) return null;
     const dirs = (d.itemPath || d.place).split('/').slice(0, -1);
@@ -337,15 +346,10 @@ const Graph = {
         if (n > bestN) { bestN = n; best = { drive, id: h.id, path: hd.join('/') + '/' + name }; }
       }
       if (best) {
-        // リスト「秘書の資料」の行なら、次から迷わないように直しておく(棚のファイルの行は直さない)
-        if (!String(d.id).startsWith('f:') && !d.itemPath) {
-          try {
-            const { sid, docs: lid } = await this.ids();
-            const place = best.path.replace(/^デスクトップ\//, '');
-            await this.g(`/sites/${sid}/lists/${lid}/items/${d.id}/fields`, { method: 'PATCH', body: JSON.stringify({ DriveId: best.drive, ItemId: best.id, Place: place }) });
-            d.driveId = best.drive; d.itemId = best.id; d.place = place;
-          } catch (e) { if (e instanceof NeedLogin) throw e; }
-        }
+        // v34:見つけた場所を黙って登録しない。開いた画面で知らせ、本人が「この場所を登録する」を押した時だけ直す(fixPlace)
+        best.count = hits.length;
+        best.canFix = /^\d+$/.test(String(d.id)) && !d.itemPath && !d.summary; // リスト「秘書の資料」の行だけ直せる
+        d._moved = best;
         return best;
       }
     }
@@ -438,6 +442,21 @@ const Graph = {
     if (!r.ok) throw new Error('資料を開けませんでした(' + r.status + ')');
     return r.text();
   },
+  // 月報の総まとめの版に「数字を確かめた」印を付ける(v34)。リスト「秘書の資料」に印の行を1つ足す(消す仕組みは無い)
+  async markOk(ver) {
+    const { sid, docs } = await this.ids();
+    if (!docs) throw new Error('リスト「秘書の資料」がありません');
+    const j = await this.g(`/sites/${sid}/lists/${docs}/items`, { method: 'POST', body: JSON.stringify({ fields: { Title: '確認済み:月報 総まとめ v' + ver, Shelf: 'その他', State: '進行中', Day: today() + 'T00:00:00Z', Place: OK_MARK + ver } }) });
+    return String(j.id);
+  },
+  // 探し直して見つけた場所を、本人が押した時だけ登録する(v34。前は relocate が黙って直していた)
+  async fixPlace(d) {
+    const b = d._moved; if (!b || !b.canFix) return;
+    const { sid, docs: lid } = await this.ids();
+    const place = b.path.replace(/^デスクトップ\//, '');
+    await this.g(`/sites/${sid}/lists/${lid}/items/${d.id}/fields`, { method: 'PATCH', body: JSON.stringify({ DriveId: b.drive, ItemId: b.id, Place: place }) });
+    d.driveId = b.drive; d.itemId = b.id; d.place = place; d._moved = null;
+  },
   // 資料を棚に足す(Claude が登録に使う。画面には足すボタンを出さない)
   async addDoc(x) {
     const { sid, docs } = await this.ensureDocs();
@@ -466,6 +485,7 @@ const Graph = {
 const Demo = (() => {
   const d = n => jstDay(Date.now() + n * 24 * H);
   let n = 100;
+  const oks = [{ v: 8, day: d(-2), id: 'ok8' }]; const fixed = new Set(); // 確認済みの版・登録し直した資料(v34)
   const todos = [
     ['至急', '本日中に返事が要る見積の件を確認する', null, '先方から午前中に電話あり'],
     ['期限', '月末締めの請求書を確認して承認する', d(1), '経理から依頼'],
@@ -481,10 +501,11 @@ const Demo = (() => {
     id: String(k), day: d(-k), title: fmtDay(d(-k)) + 'のまとめ', Lead: lead,
     Schedule: '10:00 社内の定例会議\n14:00 来客(打ち合わせ)', Todo: '至急の見積の確認\n請求書の承認', Mail: '取引先Aからの問い合わせ(2日前)',
     Check: '備品の購入を進めるか', Drafts: '取引先Bへの返信', Moves: '研修資料:たたき台ができた', Paused: '研修資料づくり —— 図の直し待ち',
-    Advice: '午前中に至急の見積を片付けると、午後が楽になります。', PhoneSync: '完了1件・追加0件',
+    Advice: '午前中に至急の見積を片付けると、午後が楽になります。', PhoneSync: '完了1件・追加0件', mod: new Date(Date.now() - k * 24 * H - 2 * H).toISOString(),
     NSched: 2, NTodo: 2, NMail: 1, NCheck: 1, NDraft: 1,
   });
-  const recs = [rec(0, '今日は至急の見積と、月末の請求書の承認が中心です。'), rec(1, '定例会議の準備と、研修資料のたたき台。'), rec(2, '休み明け。返していないメールが3件あります。')];
+  // ?demo&old:今日のまとめが無い時の見え方を確かめる(v34)
+  const recs = [...(new URLSearchParams(location.search).has('old') ? [] : [rec(0, '今日は至急の見積と、月末の請求書の承認が中心です。')]), rec(1, '定例会議の準備と、研修資料のたたき台。'), rec(2, '休み明け。返していないメールが3件あります。')];
   const doc = (id, shelf, project, state, day, title, points, think) => ({ id: String(id), shelf, project, state, day: d(day), title, points, think, driveId: 'demo', itemId: String(id), place: '共有フォルダ(見本)' });
   const docs = [
     doc(201, 'プロジェクト', '研修の作り直し', '進行中', 0, '研修資料 たたき台(第2版)', '新人向けを3回に分けた\n実習の時間を倍にした', '実習の講師を誰にするか\n来月の会議で決める'),
@@ -493,7 +514,8 @@ const Demo = (() => {
     doc(204, '週報', '', '進行中', -1, '週報(見本)', '今週の動きを3行で', ''),
     doc(205, '月報', '', '進行中', -20, '月報(見本)', '先月の数字のまとめ', ''),
     doc(206, 'プロジェクト', '展示会の出展', '終了', -40, '展示会 ふり返り', '来場は予定どおり', ''),
-    sumDoc('デスクトップ/見本/月報_総まとめ_v9.html', 9, d(0)),
+    sumDoc('デスクトップ/見本/月報_総まとめ_v9.html', 9, d(0), [{ v: 9, day: d(0) }, { v: 8, day: d(-3) }, { v: 7, day: d(-9) }]),
+    doc(209, 'その他', '', '進行中', -5, '見本:置き場所が変わった資料', '元の場所に無い時の知らせを確かめる', ''),
     { ...doc(207, 'アプリ検討', '', '進行中', -2, '見本:研修をスマホで', '教材を章ごとに読み、確認テストに答える', '誰が使うか'), stage: '試作あり', also: ['見本の資料A', '見本の資料B'] },
     { ...doc(208, 'アプリ検討', '', '進行中', -9, '見本:出張の段取り', '経路・宿・予定をまとめる', '既にあるサービスで足りないか'), stage: '案だけ', driveId: '', itemId: '', place: '' },
   ];
@@ -501,9 +523,15 @@ const Demo = (() => {
   // 総まとめの見本:スクリプトで描き、押すと画面いっぱいの窓(position:fixed)が出る形
   const sampleSum = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>月報 総まとめ(見本)</title><style>body{font-family:sans-serif;margin:0;padding:12px;background:#f6f5f2}.c{background:#fff;border-radius:12px;padding:14px;margin:10px 0;height:180px}#m{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5)}#m div{background:#fff;margin:10vh 16px;padding:20px;border-radius:12px}</style><h1 id="h"></h1><div id="cs"></div><div id="m"><div>くわしい中身(見本)<br><button onclick="m.style.display='none'">閉じる</button></div></div><script>h.textContent='月報 総まとめ(見本) 幅'+innerWidth;for(let i=1;i<=8;i++){const c=document.createElement('div');c.className='c';c.innerHTML='カード'+i+' <button>くわしく</button>';c.querySelector('button').onclick=()=>m.style.display='block';cs.appendChild(c);}<\/script>`;
   return {
-    async load() { await new Promise(r => setTimeout(r, 250)); return { todos: todos.map(x => ({ ...x })), recs, docs: docs.map(x => ({ ...x })) }; },
+    async load() { await new Promise(r => setTimeout(r, 250)); return { todos: todos.map(x => ({ ...x })), recs, docs: docs.map(x => ({ ...x })), okVers: oks.map(x => ({ ...x })) }; },
+    async markOk(ver) { oks.push({ v: ver, day: today(), id: 'ok' + ver }); return 'ok' + ver; },
+    async fixPlace(x) { fixed.add(x.id); x._moved = null; },
     async setProjectState(list, state) { list.forEach(x => { const o = docs.find(y => y.id === x.id); if (o) o.state = state; }); },
-    async content(x) { await new Promise(r => setTimeout(r, 200)); return x.summary ? sampleSum : sample(x.title); },
+    async content(x) {
+      await new Promise(r => setTimeout(r, 200));
+      if (x.id === '209' && !fixed.has(x.id)) x._moved = { drive: 'demo', id: 'x', path: 'デスクトップ/見本/新しい場所/置き場所が変わった資料.html', count: 2, canFix: true };
+      return x.summary ? sampleSum.replace("'月報 総まとめ(見本) 幅'", "'月報 総まとめ(見本) v" + x.ver + " 幅'") : sample(x.title);
+    },
     async setDone(id, done) { const t = todos.find(x => x.id === id); t.done = done; t.doneAt = done ? new Date().toISOString() : null; },
     async add(t) { const id = String(++n); todos.push({ id, ...t, source: 'スマホで追加', link: '', added: today(), done: false, doneAt: null }); return id; },
   };
@@ -566,7 +594,7 @@ function renderTodo() {
   const restKeys = SECTIONS.map(x => x[0]).filter(k => !TOP.includes(k));
   const rest = (r ? sec(restKeys) + (r.PhoneSync ? `<div class="foot">スマホとのそろえ:${esc(r.PhoneSync)}</div>` : '') : '') + Insight.stuckHtml(true) + Insight.aiHtml();
   return `
-    ${S.stale ? '<div class="banner">つながらないため、前に読み込んだ内容を出しています。</div>' : ''}
+    ${staleHtml()}
     ${head}
     <h2 class="sec">ToDo(未対応) <span class="n">${list.length}</span></h2>
     <div class="chips" style="margin-top:6px">${FILTERS.map(([k, l, fn]) => `<button class="chip${S.filter === k ? ' on' : ''}" data-filter="${k}">${l}<b>${op.filter(fn).length}</b></button>`).join('')}</div>
@@ -647,6 +675,20 @@ function linesHtml(s) {
   if (!ls2.length) return '';
   return ls2.length === 1 ? `<p>${md(ls2[0])}</p>` : `<ul>${ls2.map(x => `<li>${md(x)}</li>`).join('')}</ul>`;
 }
+// 朝のまとめがいつのものか(v34)。今日の分が無い時は、何日前の記録かと作り直し方を赤で出す
+const hmOf = t => new Date(t + 9 * H).toISOString().slice(11, 16);
+const mdhm = t => { const d = jstDay(t); return `${+d.slice(5, 7)}/${+d.slice(8, 10)} ${hmOf(t)}`; };
+function freshHtml(r, live) {
+  if (!live) return '';
+  const td = today();
+  const read = S.loadedAt ? ` ・ アプリが読んだのは ${hmOf(S.loadedAt)}` : '';
+  if (r.day === td) return `<div class="fresh">今日 ${r.mod ? hmOf(Date.parse(r.mod)) + ' 更新' : '作成済み'}${read}</div>`;
+  const gap = r.day ? Math.round((Date.parse(td) - Date.parse(r.day)) / 864e5) : null;
+  const wd = new Date(td + 'T00:00:00Z').getUTCDay(); const off = wd === 0 || wd === 6;
+  return `<div class="notice${off ? ' soft' : ''}"><b>今日(${fmtDay(td)})の朝のまとめは、まだ作られていません。</b>
+    出ているのは ${r.day ? fmtDay(r.day) : '前'} の記録です${gap ? `(${gap}日前)` : ''}。${off ? '土日は自動では作りません。' : '朝の自動の更新が動いていないかもしれません。'}パソコンで「おはよう」と言うと作り直せます。${read}</div>`;
+}
+const staleHtml = () => (S.stale ? `<div class="banner">つながらないため、${S.loadedAt ? mdhm(S.loadedAt) + ' に' : '前に'}読み込んだ内容を出しています。</div>` : '');
 // まとめの上の部分(見出しと数字)。live は「今日」タブで、今の ToDo の数を出す
 function recHead(r, live) {
   const op = open();
@@ -661,7 +703,7 @@ function recHead(r, live) {
   ];
   return `
     <div class="hero"><div class="d">${r.day ? fmtDay(r.day) : ''} の朝のまとめ</div><div class="lead">${md(r.Lead || r.title)}</div>
-      ${live && r.day !== today() ? `<div class="notice">今日のまとめはまだありません。いちばん新しい記録を出しています。</div>` : ''}</div>
+      ${freshHtml(r, live)}</div>
     <div class="tiles">${tiles.map(([l, v, alert, lv]) => `<div class="tile${alert ? ' alert' : ''}${lv ? ' live' : ''}"><div class="v">${v ?? '–'}</div><div class="l">${l}</div></div>`).join('')}</div>`;
 }
 function recBody(r, live) {
@@ -678,7 +720,7 @@ function recBody(r, live) {
   const jc = live ? sortOpen(op.filter(t => t.kind === '判断' || t.kind === '確認')) : [];
   return `
     <div class="hero"><div class="d">${r.day ? fmtDay(r.day) : ''} の朝のまとめ</div><div class="lead">${md(r.Lead || r.title)}</div>
-      ${live && r.day !== today() ? `<div class="notice">今日のまとめはまだありません。いちばん新しい記録を出しています。</div>` : ''}</div>
+      ${freshHtml(r, live)}</div>
     <div class="tiles">${tiles.map(([l, v, alert, lv]) => `<div class="tile${alert ? ' alert' : ''}${lv ? ' live' : ''}"><div class="v">${v ?? '–'}</div><div class="l">${l}</div></div>`).join('')}</div>
     ${live ? `<h2 class="sec">判断・確認(今の未対応) <span class="n">${jc.length}</span></h2><div class="list">${jc.map(cardHtml).join('') || emptyHtml('判断・確認はすべて済みました')}</div>` : (r.Check ? `<h2 class="sec">判断・確認</h2><div class="box">${linesHtml(r.Check)}</div>` : '')}
     ${secs}
@@ -747,7 +789,7 @@ function renderDocs() {
     const x = S.docs.find(y => y.id === v.d);
     // 総まとめは見出しを小さくして、残りを全部ダッシュボードに使う(v29)
     if (x && x.summary) return `<div class="sumhead"><button class="back" data-act="docback">‹ ${esc(v.from || '資料')}</button>
-      <span>月報 <b>${v.ver === 'board' ? '取締役・社長用' : '部門長用'}</b> v${x.ver}${x.day ? ' ・ ' + fmtDay(x.day) + ' 更新' : ''}</span></div>
+      <span>月報 <b>${v.ver === 'board' ? '取締役・社長用' : '部門長用'}</b> v${v.sv || x.ver}${x.day && !v.sv ? ' ・ ' + fmtDay(x.day) + ' 更新' : ''}</span></div>
       <div class="viewer" id="viewer"><div class="empty">月報を開いています…</div></div>
       ${FOLDER_LINK}`;
     if (x) return `<button class="back" data-act="docback">‹ ${esc(v.from || '資料')}</button>
@@ -792,14 +834,14 @@ function renderDocs() {
   const sumCard = (ver, g, name, lead) => `<button class="rec sumcard${ver === 'board' ? ' board' : ''}" data-doc="${esc(sum.id)}" data-ver="${ver}">
       <span class="g">${g}</span><span class="b"><span class="d">${name}</span>
       <span class="lead">${lead}</span>
-      <span class="nums"><span>版<b>v${sum.ver}</b></span><span>更新<b>${sum.day ? fmtDay(sum.day) : '–'}</b></span></span></span>
+      <span class="nums"><span>版<b>v${sum.ver}</b></span><span>更新<b>${sum.day ? fmtDay(sum.day) : '–'}</b></span><span>数字<b class="${sumOk(sum.ver) ? '' : 'ng'}">${sumOk(sum.ver) ? '確認済み' : '未確認'}</b></span></span></span>
       <span class="go">開く ›</span></button>`;
   const monHtml = `<h2 class="sec">月報</h2>${sum ? `<div class="sumpair">
       ${sumCard('all', '📊', '部門長用', '売上・利益・資金を、全社と部門ごとに。前年同月から利益が動いた理由も')}
       ${sumCard('board', '🏛', '取締役・社長用', '部門長用の中身に、損益の科目の詳細と、取引先・請求書までの中身を加えた版')}</div>`
     : `<div class="empty" style="padding:16px 0">総まとめが見つかりません(12.AI作成資料 か、その中の「月報」と付くフォルダの下の「月報（売上・損益・資金）」フォルダ)</div>`}`;
   return `
-    ${S.stale ? '<div class="banner">つながらないため、前に読み込んだ内容を出しています。</div>' : ''}
+    ${staleHtml()}
     ${monHtml}
     ${Inbox.listHtml()}
     <h2 class="sec">進行中のプロジェクト <span class="n">${act.length}</span></h2>
@@ -906,14 +948,58 @@ addEventListener('message', e => {
   const s = e.data && e.data.hishoSize;
   if (s && s.w > 0 && s.h > 0) frameCtl.onSize({ w: Math.min(s.w, 4000), h: Math.min(s.h, 60000) });
 });
+// 月報の総まとめ:数字を確かめた版か(v34)
+const sumOk = ver => (S.okVers || []).find(o => o.v === ver);
+function sumBarHtml(sum, cur) {
+  const ok = sumOk(cur);
+  const latest = cur === sum.ver;
+  const lastOk = (S.okVers || []).filter(o => o.v !== cur && (sum.vers || []).some(v => v.v === o.v)).sort((a, b) => b.v - a.v)[0];
+  const stat = ok
+    ? `<span class="sumstat ok">✓ v${cur} は数字を確認済み${ok.day ? '(' + fmtDay(ok.day) + ')' : ''}${latest ? '' : ' ・ いちばん新しい版は v' + sum.ver}</span>`
+    : `<span class="sumstat ng">⚠ v${cur}:数字は未確認です${latest ? '' : '(前の版)'}${lastOk || !latest ? '' : ' ・ 確認済みの版はまだありません'}</span>`;
+  return stat
+    + (ok ? '' : `<button data-ok="${cur}">確認済みにする</button>`)
+    + (!latest ? `<button data-sv="${sum.ver}">最新の v${sum.ver} へ</button>` : (lastOk && !ok ? `<button data-sv="${lastOk.v}">確認済みの v${lastOk.v} を開く</button>` : ''))
+    + `<button class="fsbtn">${fsLabel()}</button>`;
+}
+async function markSumOk(ver, id) {
+  try {
+    const rid = await Store.markOk(ver);
+    (S.okVers = S.okVers || []).push({ v: ver, day: today(), id: rid });
+    toast('v' + ver + ' を確認済みにしました');
+    const fb = $('#viewer .sumbar'); const sum = S.docs.find(y => y.id === id);
+    if (fb && sum) fb.innerHTML = sumBarHtml(sum, ver);
+  } catch (e) {
+    if (e instanceof NeedLogin) return renderSignin('もう一度サインインしてください');
+    toast('保存できませんでした。もう一度お試しください');
+  }
+}
+// 資料が元の場所に無く、同じ名前の別の場所のファイルを開いた時の知らせ(v34)。登録先は、押した時だけ直す
+function movedNote(x) {
+  const m = x._moved; if (!m) return null;
+  const n = document.createElement('div'); n.className = 'movednote';
+  n.innerHTML = `<b>元の場所に見つかりませんでした。</b>同じ名前の、別の場所のファイルを開いています${m.count > 1 ? `(同じ名前がほかに${m.count - 1}件あります)` : ''}。中身が合っているか確かめてください。<br><span class="p">今開いている場所:${esc(m.path)}</span>`
+    + (m.canFix ? '<button>この場所を登録する</button>' : '<br><span class="p">登録先は自動では直しません。</span>');
+  const b = n.querySelector('button');
+  if (b) b.onclick = async () => {
+    b.disabled = true;
+    try { await Store.fixPlace(x); n.remove(); toast('登録先を直しました'); }
+    catch (e) { b.disabled = false; if (e instanceof NeedLogin) return renderSignin('もう一度サインインしてください'); toast('直せませんでした。もう一度お試しください'); }
+  };
+  return n;
+}
 async function showDoc(id, obj) {
   // obj:棚に入っていない資料(新着など)を開く時に渡す
-  const x = obj || S.docs.find(y => y.id === id); const box = $('#viewer');
-  if (!x || !box) return;
+  const x0 = obj || S.docs.find(y => y.id === id); const box = $('#viewer');
+  if (!x0 || !box) return;
+  // 月報の総まとめで、前の版(確認済みの版など)を開く時(v34)。S.docView.sv に版の数字
+  let x = x0, key = id;
+  const sv = x0.summary && S.docView && S.docView.sv;
+  if (sv && sv !== x0.ver) { x = { ...x0, ver: sv, itemPath: x0.itemPath.replace(/_v\d+\.html$/, '_v' + sv + '.html') }; key = id + ':v' + sv; }
   fillFolderLink(id, x);
   try {
-    let html = docCache.get(id);
-    if (!html) { html = await Store.content(x); docCache.set(id, html); }
+    let html = docCache.get(key);
+    if (!html) { html = await Store.content(x); docCache.set(key, html); }
     if (!S.docView || (S.docView.d || S.docView.n) !== id) return; // 開いている間に別の画面へ移った
     const f = document.createElement('iframe');
     f.className = 'docframe'; f.title = x.title;
@@ -939,11 +1025,21 @@ async function showDoc(id, obj) {
       f.classList.add('full');
       frameCtl = { f, onSize: () => { } }; // 中のリンクを外に開く知らせだけ受ける
       docFsRefit = null;
-      const fb = document.createElement('div'); fb.className = 'zoombar';
-      fb.innerHTML = `<button class="fsbtn">${fsLabel()}</button>`;
-      fb.onclick = ev => { if (ev.target.closest('.fsbtn')) docFs ? closeDocFs() : enterDocFs(); };
+      // 上の帯:この版の数字を確かめたか(v34)。未確認なら赤で知らせ、確認済みの前の版へ切り替えられる
+      const fb = document.createElement('div'); fb.className = 'zoombar sumbar';
+      fb.innerHTML = sumBarHtml(x0, x.ver);
+      fb.onclick = ev => {
+        const b = ev.target.closest('button'); if (!b) return;
+        if (b.classList.contains('fsbtn')) return docFs ? closeDocFs() : enterDocFs();
+        if (b.dataset.sv) { S.docView.sv = +b.dataset.sv; box.innerHTML = '<div class="empty">月報を開いています…</div>'; return showDoc(id); }
+        if (b.dataset.ok) {
+          // 全画面の時に確かめの窓(confirm)を出すと全画面が閉じることがあるので、2回押しで確かめる
+          if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = '数字を確かめた(もう一度押す)'; setTimeout(() => { if (b.isConnected && b.dataset.armed) { delete b.dataset.armed; b.textContent = '確認済みにする'; } }, 5000); return; }
+          return markSumOk(+b.dataset.ok, id);
+        }
+      };
       const sc = document.createElement('div'); sc.className = 'scroller'; sc.appendChild(f);
-      box.innerHTML = ''; box.append(fb, sc);
+      box.innerHTML = ''; box.append(...[movedNote(x), fb, sc].filter(Boolean));
       return;
     }
     // A4の資料はスマホでは小さいので、「全体」(幅に合わせる)と「拡大」(そのままの大きさで横にも動かす)を切り替える
@@ -981,7 +1077,7 @@ async function showDoc(id, obj) {
     docFsRefit = () => { if (f.isConnected) fit(); };
     paint();
     const sc = document.createElement('div'); sc.className = 'scroller'; sc.appendChild(f);
-    box.innerHTML = ''; box.append(bar, sc);
+    box.innerHTML = ''; box.append(...[movedNote(x), bar, sc].filter(Boolean));
   } catch (e) {
     if (e instanceof NeedLogin) return renderSignin('もう一度サインインしてください');
     box.innerHTML = `<div class="empty">${esc(e.message || '資料を開けませんでした')}<br><span style="font-size:13px">パソコンでは、置き場所のフォルダから開けます。</span></div>`;
@@ -1102,17 +1198,17 @@ async function load(quiet) {
   const btn = $('#refresh'); btn.classList.add('spin');
   try {
     const d = await Store.load();
-    Object.assign(S, d, { loaded: true, stale: false });
+    Object.assign(S, d, { loaded: true, stale: false, loadedAt: Date.now() });
     Meet.load(); // 会議の議題は別の場所(SharePoint)から。待たずにあとから出す
     if (!Insight.log || !quiet) Insight.load(); // 共有ログ(AIが代わりにやった仕事)
     if (!Inbox.searched || !quiet) Inbox.search(); // 資料タブの新着(作ったHTMLを探す)
-    if (!DEMO) ls.set('cache', { todos: d.todos, recs: d.recs, docs: d.docs, at: Date.now() });
+    if (!DEMO) ls.set('cache', { todos: d.todos, recs: d.recs, docs: d.docs, okVers: d.okVers, at: Date.now() });
     render();
   } catch (e) {
     if (e instanceof NeedLogin) { renderSignin(); return; }
     if (e instanceof NeedSetup) { renderSetup(); return; }
     const c = !DEMO && ls.get('cache'); // 人が変わった時は tokenReq で消している
-    if (c && !S.loaded) { Object.assign(S, { todos: c.todos, recs: c.recs, docs: c.docs || [], loaded: true, stale: true }); render(); }
+    if (c && !S.loaded) { Object.assign(S, { todos: c.todos, recs: c.recs, docs: c.docs || [], okVers: c.okVers || [], loaded: true, stale: true, loadedAt: c.at || null }); render(); }
     if (!quiet) toast(e.message || '読み込めませんでした');
   } finally { btn.classList.remove('spin'); }
 }

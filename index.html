@@ -158,6 +158,16 @@ h2.sec .n{background:var(--gray-soft);color:var(--ink);border-radius:10px;paddin
 .zoombar button.on{background:var(--ink);color:#fff}
 /* 資料を全画面で見る(v33) */
 .zoombar button.fsbtn{flex:1.3;background:var(--red);color:#fff;font-weight:700}
+/* v34:月報の版の確認・置き場所が変わった資料の知らせ・朝のまとめの新しさ */
+.zoombar.sumbar{flex-wrap:wrap}
+.sumstat{flex:1 0 100%;font-size:13px;font-weight:700;padding:0 4px 2px}
+.sumstat.ng{color:var(--red)}.sumstat.ok{color:#1a7f37}
+.sumcard .nums b.ng{color:var(--red)}
+.movednote{flex:none;background:#fff6e5;color:#7a5200;padding:10px 12px;font-size:13px;line-height:1.6;border-bottom:1px solid var(--line)}
+.movednote .p{font-size:12px;word-break:break-all}
+.movednote button{display:block;margin-top:8px;height:34px;padding:0 14px;border-radius:10px;background:var(--ink);color:#fff;font-size:14px}
+.fresh{font-size:12.5px;color:var(--sub);margin-top:6px}
+.notice b{display:block}.notice.soft{color:var(--sub)}
 body.docfs header.top,body.docfs .tabs,body.docfs #fab{display:none!important}
 body.docfs{overflow:hidden}
 body.docfs .viewer{position:fixed;inset:0;z-index:60;border-radius:0;box-shadow:none;display:flex;flex-direction:column;background:#fff}
@@ -407,9 +417,9 @@ body.docfs .docframe.full{height:100%;min-height:0}
 
 <div class="toast" id="toast"><span id="toastMsg"></span><button id="toastAct" hidden>戻す</button></div>
 
-<script src="insight.js?v=33"></script>
-<script src="inbox.js?v=33"></script>
-<script src="meeting.js?v=33"></script>
-<script src="app.js?v=33"></script>
+<script src="insight.js?v=34"></script>
+<script src="inbox.js?v=34"></script>
+<script src="meeting.js?v=34"></script>
+<script src="app.js?v=34"></script>
 </body>
 </html>
