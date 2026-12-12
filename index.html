@@ -156,6 +156,14 @@ h2.sec .n{background:var(--gray-soft);color:var(--ink);border-radius:10px;paddin
 .zoombar{display:flex;gap:6px;padding:8px;border-bottom:1px solid var(--line)}
 .zoombar button{flex:1;height:34px;border-radius:10px;font-size:14px;background:var(--gray-soft)}
 .zoombar button.on{background:var(--ink);color:#fff}
+/* 資料を全画面で見る(v33) */
+.zoombar button.fsbtn{flex:1.3;background:var(--red);color:#fff;font-weight:700}
+body.docfs header.top,body.docfs .tabs,body.docfs #fab{display:none!important}
+body.docfs{overflow:hidden}
+body.docfs .viewer{position:fixed;inset:0;z-index:60;border-radius:0;box-shadow:none;display:flex;flex-direction:column;background:#fff}
+body.docfs .viewer .zoombar{flex:none;padding-top:max(8px,env(safe-area-inset-top))}
+body.docfs .viewer .scroller{flex:1;min-height:0}
+body.docfs .docframe.full{height:100%;min-height:0}
 .endbtn{display:block;width:100%;margin-top:22px;background:#fff;border:1.5px solid var(--ink)}
 
 /* 対話で消し込む */
@@ -343,6 +351,7 @@ h2.sec .n{background:var(--gray-soft);color:var(--ink);border-radius:10px;paddin
   .chip{height:42px;font-size:15px}
   .docframe{height:calc(100vh - 190px)}
   .docframe.full{height:calc(100vh - 140px)}
+  body.docfs .docframe.full{height:100%}
   .sumpair{grid-template-columns:1fr 1fr;gap:14px}
   /* 1件ずつの画面は読みやすい幅で中央に */
   .talkhead,.prog,.progn,.talkcard,.bubble,.talkbtns{max-width:760px;margin-left:auto;margin-right:auto}
@@ -398,9 +407,9 @@ h2.sec .n{background:var(--gray-soft);color:var(--ink);border-radius:10px;paddin
 
 <div class="toast" id="toast"><span id="toastMsg"></span><button id="toastAct" hidden>戻す</button></div>
 
-<script src="insight.js?v=32"></script>
-<script src="inbox.js?v=32"></script>
-<script src="meeting.js?v=32"></script>
-<script src="app.js?v=32"></script>
+<script src="insight.js?v=33"></script>
+<script src="inbox.js?v=33"></script>
+<script src="meeting.js?v=33"></script>
+<script src="app.js?v=33"></script>
 </body>
 </html>

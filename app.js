@@ -840,6 +840,11 @@ function openOut(u) {
 // frac は、資料の一番上から行き先までの割合(倍率に左右されないように、等倍で測ったもの)
 function jumpIn(f, frac) {
   if (!f || !f.isConnected || !(frac >= 0)) return;
+  if (document.body.classList.contains('docfs')) { // 全画面の時は、資料の入れ物(scroller)を動かす(v33)
+    const sc = f.closest('.scroller');
+    if (sc) sc.scrollTop = Math.max(0, frac * f.offsetHeight - 8);
+    return;
+  }
   const top = f.getBoundingClientRect().top + scrollY + frac * f.offsetHeight;
   const head = document.querySelector('header');
   window.scrollTo(0, Math.max(0, top - (head ? head.offsetHeight : 0) - 8));
@@ -866,6 +871,33 @@ function hookLinks(doc, f) {
     e.preventDefault(); openOut(u);
   }, true);
 }
+// 資料を全画面で見る(v33)。上の帯・下のタブを隠し、資料だけを画面いっぱいに出す。
+// スマホの戻る操作でも全画面だけを閉じる(資料の画面には残る)。ブラウザが対応していれば、ブラウザのURL欄も隠す
+let docFs = false, docFsRefit = null, docFsAuto = false;
+const fsLabel = () => (docFs ? '✕ 閉じる' : '⛶ 全画面');
+function paintFs() { document.querySelectorAll('.fsbtn').forEach(b => (b.textContent = fsLabel())); }
+function enterDocFs() {
+  if (docFs) return;
+  docFs = true; document.body.classList.add('docfs'); paintFs();
+  history.pushState({ hishoFs: 1 }, '');
+  const de = document.documentElement;
+  try { const p = de.requestFullscreen && de.requestFullscreen({ navigationUI: 'hide' }); if (p && p.catch) p.catch(() => { }); } catch { }
+  refitSoon();
+}
+function leaveDocFs() { // 全画面の見た目だけを戻す(履歴は呼ぶ側で)
+  if (!docFs) return;
+  docFs = false; document.body.classList.remove('docfs'); paintFs();
+  try { if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(() => { }); } catch { }
+  refitSoon();
+}
+function closeDocFs() { if (docFs) history.back(); } // popstate で leaveDocFs
+function refitSoon() { if (docFsRefit) { docFsRefit(); setTimeout(() => docFsRefit && docFsRefit(), 350); } }
+document.addEventListener('fullscreenchange', () => {
+  // ブラウザの全画面だけを先に抜けた時(Androidの戻るなど)は、アプリの全画面も閉じる
+  if (!document.fullscreenElement && docFs) closeDocFs();
+  else refitSoon();
+});
+addEventListener('resize', () => { if (docFs) refitSoon(); });
 let frameCtl = null;
 addEventListener('message', e => {
   if (!frameCtl || !frameCtl.f.isConnected || e.source !== frameCtl.f.contentWindow) return;
@@ -906,8 +938,12 @@ async function showDoc(id, obj) {
       f.srcdoc = html2 + `<script>addEventListener('load',function(){var v=document.getElementById('ver');if(v&&v.value!=='${ver}'){v.value='${ver}';if(v.onchange)v.onchange();}});<\/script>`;
       f.classList.add('full');
       frameCtl = { f, onSize: () => { } }; // 中のリンクを外に開く知らせだけ受ける
+      docFsRefit = null;
+      const fb = document.createElement('div'); fb.className = 'zoombar';
+      fb.innerHTML = `<button class="fsbtn">${fsLabel()}</button>`;
+      fb.onclick = ev => { if (ev.target.closest('.fsbtn')) docFs ? closeDocFs() : enterDocFs(); };
       const sc = document.createElement('div'); sc.className = 'scroller'; sc.appendChild(f);
-      box.innerHTML = ''; box.append(sc);
+      box.innerHTML = ''; box.append(fb, sc);
       return;
     }
     // A4の資料はスマホでは小さいので、「全体」(幅に合わせる)と「拡大」(そのままの大きさで横にも動かす)を切り替える
@@ -935,9 +971,14 @@ async function showDoc(id, obj) {
     if (scripted) frameCtl = { f, onSize: s => { size = s; fit(); } };
     const bar = document.createElement('div');
     bar.className = 'zoombar';
-    bar.innerHTML = `<button data-z="0">全体</button><button data-z="1">拡大</button>`;
-    const paint = () => bar.querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.z === (S.docZoom ? 1 : 0)));
-    bar.onclick = ev => { const b = ev.target.closest('button'); if (!b) return; S.docZoom = b.dataset.z === '1'; paint(); fit(); };
+    bar.innerHTML = `<button data-z="0">全体</button><button data-z="1">拡大</button><button class="fsbtn">${fsLabel()}</button>`;
+    const paint = () => bar.querySelectorAll('button[data-z]').forEach(b => b.classList.toggle('on', +b.dataset.z === (S.docZoom ? 1 : 0)));
+    bar.onclick = ev => {
+      const b = ev.target.closest('button'); if (!b) return;
+      if (b.classList.contains('fsbtn')) return docFs ? closeDocFs() : enterDocFs();
+      S.docZoom = b.dataset.z === '1'; paint(); fit();
+    };
+    docFsRefit = () => { if (f.isConnected) fit(); };
     paint();
     const sc = document.createElement('div'); sc.className = 'scroller'; sc.appendChild(f);
     box.innerHTML = ''; box.append(bar, sc);
@@ -996,6 +1037,7 @@ function render() {
   $('#fab').style.display = (S.tab === 'todo' && !S.talk) || S.tab === 'meet' ? '' : 'none';
   const sub = S.loaded && inSub();
   $('#back').hidden = !sub; $('.brand').hidden = sub;
+  if (docFs && !S.docView) { docFs = false; docFsAuto = false; document.body.classList.remove('docfs'); } // 念のため(v33)
   if (!S.loaded) { $('#main').innerHTML = '<div class="empty">読み込み中…</div>'; return; }
   if (S.tab === 'today') S.tab = 'todo'; // 「今日のまとめ」タブは「今日」に入れた(v16)
   // 過去の記録から見送った資料を開いた時は、資料の画面をそのまま使う(v18)
@@ -1135,6 +1177,11 @@ function clearSubs() {
 }
 addEventListener('popstate', () => {
   if (ignorePop) { ignorePop = false; return; }
+  if (docFs) { // 全画面の時は、全画面だけを閉じる。総まとめ(開いた時から全画面)は資料の一覧まで戻る(v33)
+    leaveDocFs();
+    if (docFsAuto) { docFsAuto = false; goBack(); }
+    return;
+  }
   depth = Math.max(0, depth - 1);
   popView();
 });
@@ -1146,7 +1193,12 @@ document.addEventListener('click', e => {
   const pj = e.target.closest('[data-proj]');
   if (pj) { enterSub(); S.docView = { p: pj.dataset.proj }; render(); scrollTo(0, 0); return; }
   const dc = e.target.closest('[data-doc]');
-  if (dc) { enterSub(); S.docView = { d: dc.dataset.doc, ver: dc.dataset.ver, back: S.docView, from: S.docView && S.docView.p ? S.docView.p : '資料' }; render(); scrollTo(0, 0); return; }
+  if (dc) {
+    enterSub(); S.docView = { d: dc.dataset.doc, ver: dc.dataset.ver, back: S.docView, from: S.docView && S.docView.p ? S.docView.p : '資料' }; render(); scrollTo(0, 0);
+    // 月報の総まとめは、開いた時から全画面にする。閉じると資料の一覧まで戻る(v33)
+    if (dc.dataset.ver) { enterDocFs(); docFsAuto = true; }
+    return;
+  }
   const f = e.target.closest('[data-filter]');
   if (f) { S.filter = f.dataset.filter; render(); return; }
   const k = e.target.closest('[data-kind]');
