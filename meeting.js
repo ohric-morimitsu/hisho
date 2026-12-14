@@ -155,7 +155,7 @@ const Meet = {
     const nx = nextMeet();
     const areas = this.areasICanSee();
     if (!areas.length) {
-      return `<div class="empty"><span class="big">🗂</span>議題の置き場所がまだないか、見られる議題がありません。${M.err ? `<br><span style="font-size:13px">${esc(M.err)}</span>` : ''}<br><span style="font-size:13px">置き場所(SharePointのリスト)はClaudeが作ります。</span></div>`;
+      return `<div class="empty"><span class="big">${IC.folder}</span>議題の置き場所がまだないか、見られる議題がありません。${M.err ? `<br><span style="font-size:13px">${esc(M.err)}</span>` : ''}<br><span style="font-size:13px">置き場所(SharePointのリスト)はClaudeが作ります。</span></div>`;
     }
     const all = this.itemsOf(day);
     if (M.area !== 'all' && !all.some(x => x.area === M.area)) M.area = 'all'; // 議題のない分野で絞っていたら、すべてに戻す
@@ -174,7 +174,7 @@ const Meet = {
       })()}
       ${areas.filter(a => all.some(x => x.area === a)).length > 1 ? `<div class="chips" style="margin-top:12px">${[['all', 'すべて'], ...areas.filter(a => all.some(x => x.area === a)).map(a => [a, a])].map(([k, l]) => `<button class="chip${M.area === k ? ' on' : ''}" data-mact="area" data-v="${k}">${l}</button>`).join('')}</div>` : ''}
       ${groups.map(([a, xs]) => `<h2 class="sec">${a} <span class="n">${xs.length}</span></h2><div class="list">${xs.map(x => this.card(x, day)).join('')}</div>`).join('')
-        || emptyHtml(day >= nx ? 'この会議の議題はまだありません。右下の＋で出せます' : 'この日の議題はありません')}
+        || emptyHtml(day >= nx ? 'この会議の議題はまだありません。上の＋で出せます' : 'この日の議題はありません')}
       ${day === nx ? this.followHtml() : ''}
       <div class="foot">見られるのは、あなたが入っているチームの議題だけです</div>`;
   },

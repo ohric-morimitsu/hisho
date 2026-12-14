@@ -496,16 +496,24 @@ const Demo = (() => {
     ['確認', '共有フォルダの整理案を見る', null, '00_仕分け前に12件'],
     ['報告', '今週の進み具合を社長に報告する', d(3), ''],
   ].map(([kind, title, due, note], i) => ({ id: String(i + 1), title, kind, due, note, source: '秘書(見本)', link: '', added: d(-i), done: false, doneAt: null }));
+  // ?demo&many:本物に近い量で確かめる(v35。確認29・判断8・期限5・至急2・送信待ち2。長い文も入れる)
+  if (new URLSearchParams(location.search).has('many')) {
+    const mk = (kind, n, due) => Array.from({ length: n }, (_, i) => ({ id: 'm' + kind + i, kind, due: due ? due(i) : null,
+      title: `${kind}の見本 ${i + 1}:` + '資料を見て、店長に見せる前に2点を確かめる'.repeat(i % 3 === 0 ? 2 : 1),
+      note: '見本の補足。'.repeat(8 + (i % 5) * 6), source: '秘書(見本)', link: '', added: d(-(i * 2 + (kind === '確認' ? 3 : 0))), done: false, doneAt: null }));
+    todos.length = 0;
+    todos.push(...mk('至急', 2), ...mk('期限', 5, i => d(i - 1)), ...mk('判断', 8), ...mk('送信待ち', 2), ...mk('確認', 29));
+  }
   todos.push({ id: '50', title: '先週の打ち合わせメモを共有する', kind: '確認', due: null, note: '', source: '', link: '', added: d(-3), done: true, doneAt: new Date().toISOString() });
-  const rec = (k, lead) => ({
+  const rec = (k, lead, nm = [3, 5, 4, 6, 4, 5, 2][k] ?? 1) => ({
     id: String(k), day: d(-k), title: fmtDay(d(-k)) + 'のまとめ', Lead: lead,
-    Schedule: '10:00 社内の定例会議\n14:00 来客(打ち合わせ)', Todo: '至急の見積の確認\n請求書の承認', Mail: '取引先Aからの問い合わせ(2日前)',
+    Schedule: '10:00 社内の定例会議\n14:00 来客(打ち合わせ)\n23:30 見本の遅い予定', Todo: '至急の見積の確認\n請求書の承認', Mail: '取引先Aからの問い合わせ(2日前)',
     Check: '備品の購入を進めるか', Drafts: '取引先Bへの返信', Moves: '研修資料:たたき台ができた', Paused: '研修資料づくり —— 図の直し待ち',
     Advice: '午前中に至急の見積を片付けると、午後が楽になります。', PhoneSync: '完了1件・追加0件', mod: new Date(Date.now() - k * 24 * H - 2 * H).toISOString(),
-    NSched: 2, NTodo: 2, NMail: 1, NCheck: 1, NDraft: 1,
+    NSched: 2, NTodo: 2, NMail: nm, NCheck: 1, NDraft: 1,
   });
   // ?demo&old:今日のまとめが無い時の見え方を確かめる(v34)
-  const recs = [...(new URLSearchParams(location.search).has('old') ? [] : [rec(0, '今日は至急の見積と、月末の請求書の承認が中心です。')]), rec(1, '定例会議の準備と、研修資料のたたき台。'), rec(2, '休み明け。返していないメールが3件あります。')];
+  const recs = [...(new URLSearchParams(location.search).has('old') ? [] : [rec(0, '今日は至急の見積と、月末の請求書の承認が中心です。')]), rec(1, '定例会議の準備と、研修資料のたたき台。'), rec(2, '休み明け。返していないメールが3件あります。'), rec(3, '見本の朝。'), rec(4, '見本の朝。'), rec(5, '見本の朝。')];
   const doc = (id, shelf, project, state, day, title, points, think) => ({ id: String(id), shelf, project, state, day: d(day), title, points, think, driveId: 'demo', itemId: String(id), place: '共有フォルダ(見本)' });
   const docs = [
     doc(201, 'プロジェクト', '研修の作り直し', '進行中', 0, '研修資料 たたき台(第2版)', '新人向けを3回に分けた\n実習の時間を倍にした', '実習の講師を誰にするか\n来月の会議で決める'),
@@ -539,19 +547,51 @@ const Demo = (() => {
 const Store = DEMO ? Demo : Graph;
 
 // ---------- 画面 ----------
+// 線画のアイコン(v35。絵文字をやめて、同じ太さの線にそろえる)
+const svgI = (d, s = 24) => `<svg class="li" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const IC = {
+  talk: svgI('<path d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v6a2.5 2.5 0 0 1-2.5 2.5H11l-4 3.5V15h0a2 2 0 0 1-2-2z"/><path d="M9 9.5h6M9 12h3.5"/>'),
+  chart: svgI('<path d="M4 20h16"/><path d="M7 16v-5M12 16V7M17 16v-3"/>'),
+  board: svgI('<path d="M4 9.5 12 5l8 4.5"/><path d="M6 10v7M10 10v7M14 10v7M18 10v7"/><path d="M4 19.5h16"/>'),
+  folder: svgI('<path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H10l2 2.5h5.5A2.5 2.5 0 0 1 20 10v7a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17z"/>'),
+  file: svgI('<path d="M7 3.5h7l4 4v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1z"/><path d="M14 3.5v4h4M9 13h6M9 16.5h4"/>'),
+  bolt: svgI('<path d="M13 3.5 6 13h5l-1 7.5L17 11h-5z"/>'),
+  cart: svgI('<path d="M4 5h2l2 10h9l2-7H7.2"/><circle cx="9.5" cy="18.5" r="1.3"/><circle cx="16" cy="18.5" r="1.3"/>'),
+  wrench: svgI('<path d="M14.5 5.5a4 4 0 0 0 4.9 4.9l-8.7 8.7a2 2 0 0 1-2.8-2.8l8.7-8.7"/><path d="M14.5 5.5 17 3l1.5 3.5L22 8l-2.6 2.4"/>'),
+  shirt: svgI('<path d="M9 4 4.5 6.5 6 10l2-1v11h8V9l2 1 1.5-3.5L15 4a3 3 0 0 1-6 0z"/>'),
+  tent: svgI('<path d="M12 4 3.5 19h17z"/><path d="M12 4v15M9.5 19l2.5-5 2.5 5"/>'),
+  factory: svgI('<path d="M3.5 20V10l5 3V10l5 3V5h3v15z"/><path d="M3.5 20h17"/>'),
+  broom: svgI('<path d="M15 3.5 11 11"/><path d="M7.5 10.5 13 13l-2 7.5c-3-1-5.5-3.5-6.5-6.5z"/>'),
+  doc: svgI('<path d="M7 3.5h7l4 4v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1z"/><path d="M14 3.5v4h4"/>'),
+  plus: svgI('<path d="M12 5v14M5 12h14"/>'),
+};
 const S = { tab: 'todo', filter: 'all', todos: [], recs: [], docs: [], showDone: false, pastOpen: null, stale: false, loaded: false,
-  docView: null, showEnded: false }; // docView: {p:'プロジェクト名'} か {d:'資料のid'}
-const FILTERS = [
-  ['all', 'すべて', () => true],
-  ['至急', '至急', t => t.kind === '至急'],
-  ['期限', '期限', t => t.kind === '期限' || !!t.due],
-  ['jc', '判断・確認', t => t.kind === '判断' || t.kind === '確認'],
-  ['送信待ち', '送信待ち', t => t.kind === '送信待ち'],
-  ['etc', '報告・その他', t => t.kind === '報告' || t.kind === 'その他'],
+  docView: null, showEnded: false, gOpen: {}, gAll: {}, schedOpen: false }; // gOpen・gAll:今日タブのまとまりを開く/すべて見る(v35)。docView: {p:'プロジェクト名'} か {d:'資料のid'}
+// v35(2026-12-14 Copilot との討論の結論):ToDo は種類ごとのまとまりで出す。上から 今すぐ → 判断 → 送信待ち → 期限つき → 確認 → 報告・その他。
+// 1件は1つのまとまりにだけ入る(上のまとまりが先に取る)。札は会社共通の決まりのまま使い、補足の文から推測して分けない。
+// mode:full=要点+補足2行/two=要点2行+補足1行/one=要点1行。open:最初から開くか。limit:最初に出す件数(残りは「すべて見る」)
+const GROUPS = [
+  ['now', '今すぐ', t => t.kind === '至急' || (!!t.due && t.due <= today()), { mode: 'full', open: true, limit: 0, tag: true, sub: '至急・期限切れ・今日まで' }],
+  ['判断', '判断', t => t.kind === '判断', { mode: 'two', open: true, limit: 3 }],
+  ['送信待ち', '送信待ち', t => t.kind === '送信待ち', { mode: 'two', open: true, limit: 3 }],
+  ['期限', '期限つき', t => t.kind === '期限' || !!t.due, { mode: 'one', open: true, limit: 3, tag: true }],
+  ['確認', '確認', t => t.kind === '確認', { mode: 'one', open: false, limit: 0, age: true }],
+  ['etc', '報告・その他', () => true, { mode: 'one', open: false, limit: 0, tag: true }],
 ];
 const sortOpen = a => a.slice().sort((x, y) =>
   ORDER[x.kind] - ORDER[y.kind] || (x.due || '9999') .localeCompare(y.due || '9999') || (y.added || '').localeCompare(x.added || ''));
 const open = () => S.todos.filter(t => !t.done);
+// 未対応を GROUPS に振り分ける。{ now:[...], 判断:[...], ... }
+function grouped(op = open()) {
+  const out = {}; const left = new Set(op);
+  for (const [k, , fn] of GROUPS) { out[k] = sortOpen([...left].filter(fn)); out[k].forEach(t => left.delete(t)); }
+  return out;
+}
+function talkScope(key) {
+  if (key === 'all' || !key) { const G = grouped(); return { label: '未対応ぜんぶ', list: GROUPS.flatMap(([k]) => G[k]) }; }
+  const g = GROUPS.find(x => x[0] === key);
+  return { label: g ? g[1] : key, list: grouped()[key] || [] };
+}
 
 function dueHtml(t) {
   if (!t.due) return '';
@@ -564,58 +604,149 @@ function linkHtml(s) {
   if (!s) return '';
   return esc(s).replace(/https?:\/\/[^\s()（）]+/g, u => `<a href="${u}" target="_blank" rel="noopener">開く ›</a>`);
 }
-function cardHtml(t) {
+// mode:full/two/one(上の GROUPS)。showTag:種類の札を出すか(まとまりの名前と同じ時は出さない)
+function cardHtml(t, mode = 'full', showTag = true) {
   const more = [t.source && `発生元:${esc(t.source)}`, t.link && `詳細:${linkHtml(t.link)}`, t.added && `追加:${fmtDay(t.added)}`].filter(Boolean).join('<br>');
-  return `<div class="card k-${esc(t.kind)}${t.done ? ' isdone' : ''}" data-id="${esc(t.id)}">
+  const meta = (showTag ? `<span class="tag ${esc(t.kind)}">${esc(t.kind)}</span>` : '') + (t.done ? '' : dueHtml(t) + ageHtml(t));
+  return `<div class="card k-${esc(t.kind)} m-${mode}${t.done ? ' isdone' : ''}" data-id="${esc(t.id)}">
     <div class="bar"></div>
     <div class="body" data-act="toggle">
-      <div class="meta"><span class="tag ${esc(t.kind)}">${esc(t.kind)}</span>${t.done ? '' : dueHtml(t) + ageHtml(t)}</div>
+      ${meta ? `<div class="meta">${meta}</div>` : ''}
       <div class="title">${esc(t.title)}</div>
       ${t.note ? `<div class="note">${esc(t.note)}</div>` : ''}
       ${more ? `<div class="more">${more}</div>` : ''}
     </div>
-    <button class="check" data-act="${t.done ? 'undo' : 'done'}" aria-label="${t.done ? '未対応に戻す' : '完了にする'}"><span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span></button>
+    <button class="check" data-act="${t.done ? 'undo' : 'done'}" aria-label="${t.done ? '未対応に戻す' : '完了にする'}"><span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></span></button>
   </div>`;
 }
-const emptyHtml = msg => `<div class="empty"><span class="big">✓</span>${msg}</div>`;
+// 0件の時の小さな線画(v35)
+const EMPTY_ART = `<svg class="eart" width="88" height="64" viewBox="0 0 88 64" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 50h60"/><path d="M26 50V30a4 4 0 0 1 4-4h20a4 4 0 0 1 4 4v20"/><path d="M54 33h5a5 5 0 0 1 0 10h-5"/><path d="M33 20c0-3 3-3 3-6M41 20c0-3 3-3 3-6"/><path d="M33 39l4 4 8-8" stroke="#C40E24"/></svg>`;
+const emptyHtml = (msg, art) => `<div class="empty">${art ? EMPTY_ART : '<span class="big">✓</span>'}${msg}</div>`;
 
-// 「今日」タブ(2026-12-02 v16 で ToDo と今日のまとめを1つにした)
-// 上から:朝のまとめ(数字・今日の予定・今日やること・秘書から一言)→ ToDo の一覧 → まとめの残り → 見える化
+// ---------- 朝のまとめ(v35:大きな日付の見出し) ----------
+const nowHM = () => new Date(Date.now() + 9 * H).toISOString().slice(11, 16);
+function schedLines(r) {
+  return String((r && r.Schedule) || '').split(/\r?\n/).map(x => x.replace(/^\s*(?:[-・*]|\d+[.)])\s*/, '').trim()).filter(Boolean);
+}
+// 次の予定1件。今日のまとめの時だけ出す(前の日の予定を「次」と見せない)
+function nextSched(r) {
+  if (!r || r.day !== today()) return null;
+  const L = schedLines(r); if (!L.length) return { none: true };
+  const p2 = s2 => s2.padStart(5, '0');
+  const tm = l => { const m = l.match(/(\d{1,2})[:：](\d{2})(?:\s*[〜~～\-－ー]\s*(\d{1,2})[:：](\d{2}))?/); return m ? { s: p2(m[1] + ':' + m[2]), e: m[3] ? p2(m[3] + ':' + m[4]) : null } : null; };
+  const text = l => l.replace(/^\s*\d{1,2}[:：]\d{2}\s*(?:[〜~～\-－ー]\s*\d{1,2}[:：]\d{2})?\s*/, '') || l;
+  const now = nowHM();
+  const cur = L.find(l => { const t = tm(l); return t && t.e && t.s <= now && now < t.e; });
+  if (cur) return { time: tm(cur).s, text: text(cur), n: L.length, now: true };
+  const up = L.find(l => { const t = tm(l); return t && t.s >= now; });
+  if (up) return { time: tm(up).s, text: text(up), n: L.length };
+  const untimed = L.find(l => !tm(l));
+  if (untimed) return { time: '', text: untimed, n: L.length };
+  return { over: true, n: L.length };
+}
+function spark(vals) {
+  const v = vals.filter(x => x != null);
+  if (v.length < 3) return '';
+  const max = Math.max(1, ...v), w = 56, h = 16, st = w / (v.length - 1);
+  const pts = v.map((x, i) => `${Math.round(i * st)},${Math.round(h - 2 - (x / max) * (h - 4))}`);
+  const last = pts[pts.length - 1].split(',');
+  return `<svg class="spk" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline points="${pts.join(' ')}" fill="none" stroke="#a3a09b" stroke-width="1.5" stroke-linejoin="round"/><circle cx="${last[0]}" cy="${last[1]}" r="2.2" fill="#222"/></svg>`;
+}
+function heroHtml(r, G) {
+  const td = today();
+  const big = +td.slice(8, 10), wd = WD[new Date(td + 'T00:00:00Z').getUTCDay()] + '曜日', mo = +td.slice(5, 7) + '月';
+  const nx = nextSched(r);
+  const lines = schedLines(r);
+  const adv = r && r.Advice ? String(r.Advice).split(/\r?\n/).map(x => x.replace(/^\s*[-・*]\s*/, '').trim()).filter(Boolean)[0] : '';
+  const nextH = !nx ? '' : nx.none ? `<div class="hnext"><span class="hn-l">次の予定</span><span class="hn-t">今日の予定はありません</span></div>`
+    : `<button class="hnext" data-act="sched"><span class="hn-l">${nx.over ? '今日の予定' : nx.now ? 'いまの予定' : '次の予定'}</span>${nx.over ? '<span class="hn-t">今日の予定は終わりました</span>' : `<b class="hn-time">${esc(nx.time)}</b><span class="hn-t">${esc(nx.text)}</span>`}<span class="hn-n">${nx.n}件 ${S.schedOpen ? '▴' : '▾'}</span></button>
+      ${S.schedOpen ? `<div class="hsched">${lines.map(l => `<div>${md(l)}</div>`).join('')}</div>` : ''}`;
+  return `<section class="xhero">
+    <div class="xdate"><b>${big}</b><span>${wd}<br>${mo}</span></div>
+    <i class="xred"></i>
+    ${r && r.day !== td ? `<div class="xold">${r.day ? fmtDay(r.day) : '前'} の朝のまとめ(今日の分はまだありません)</div>` : ''}
+    <div class="xlead">${r ? md(r.Lead || r.title) : '朝のまとめはまだありません。パソコンで「おはよう」と話しかけると、ここに入ります。'}</div>
+    ${nextH}
+    ${adv && r && r.day === td && adv !== r.Lead ? `<div class="xadv">${md(adv)}</div>` : ''}
+    ${r ? freshHtml(r, true) : ''}
+  </section>`;
+}
+function dashHtml(r, G) {
+  const rs = recsSorted();
+  const nNow = G.now.length;
+  const mailVals = rs.slice(0, 7).reverse().map(x => x.NMail);
+  const prev = rs[1] && rs[1].NMail != null && r && r.NMail != null ? r.NMail - rs[1].NMail : null;
+  const isToday = r && r.day === today();
+  const diff = !r ? '' : !isToday ? `${r.day ? fmtDay(r.day) : '前'}の朝` : prev == null ? '' : prev === 0 ? '前の朝と同じ' : `前の朝より ${prev > 0 ? '+' : '−'}${Math.abs(prev)}`;
+  const nx = nextSched(r);
+  return `<div class="dash">
+    <div class="dt${nNow ? ' alert' : ''}"><b>${nNow}</b><span>今すぐ</span><small>至急・期限</small></div>
+    <div class="dt"><b>${r && r.NMail != null ? r.NMail : '–'}</b><span>未返信 ${spark(mailVals)}</span><small>${diff || '朝の時点'}</small></div>
+    <div class="dt"><b>${r && r.day === today() && r.NSched != null ? r.NSched : '–'}</b><span>予定</span><small>${nx && nx.time ? '次 ' + esc(nx.time) : '今日'}</small></div>
+  </div>`;
+}
+
+// 1つのまとまり(v35)
+function groupHtml(key, label, items, o) {
+  if (!items.length) return '';
+  const isOpen = S.gOpen[key] ?? o.open;
+  const all = S.gAll[key];
+  const shown = !o.limit || all ? items : items.slice(0, o.limit);
+  let sub = o.sub ? `<span class="gs">${o.sub}</span>` : '';
+  if (o.age) {
+    const ages = items.map(ageOf).filter(a => a != null);
+    const old = ages.filter(a => a >= 15).length;
+    const oldest = items.map(t => t.added).filter(Boolean).sort()[0];
+    sub = `<span class="gs">${old ? `<em>15日以上 ${old}件</em>` : '15日以上 0件'}${oldest ? ` ・ いちばん古い ${fmtDay(oldest)}` : ''}</span>`;
+  }
+  const head = `<button class="gh${isOpen ? ' on' : ''}" data-act="gopen" data-g="${esc(key)}" aria-expanded="${isOpen}"><span class="gl">${esc(label)}</span>${sub}<em class="gn">${items.length}</em><span class="gc" aria-hidden="true">›</span></button>`;
+  if (!isOpen) return `<div class="grp closed k-${esc(key)}">${head}</div>`;
+  return `<div class="grp k-${esc(key)}">${head}
+    <div class="glist">${shown.map(t => cardHtml(t, o.mode, !!o.tag)).join('')}</div>
+    ${shown.length < items.length ? `<button class="gmore" data-act="gall" data-g="${esc(key)}">すべて見る(残り${items.length - shown.length}件) ›</button>` : ''}
+    ${items.length >= 4 && (all || !o.limit) ? `<button class="gtalk" data-act="talk" data-g="${esc(key)}">この${items.length}件を1件ずつ聞く ›</button>` : ''}
+  </div>`;
+}
+
+// 「今日」タブ(v35)
+// 上から:朝のまとめ(日付・いちばんの用件・次の予定・一言)→ 数字3つ → 1件ずつ聞く → 種類ごとのまとまり → 完了済み → そのほか
 function renderTodo() {
   const op = open();
-  const f = FILTERS.find(x => x[0] === S.filter) || FILTERS[0];
-  const list = sortOpen(op.filter(f[2]));
+  const G = grouped(op);
   const done = S.todos.filter(t => t.done).sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || '')).slice(0, 30);
   const r = recsSorted()[0];
-  const TOP = ['Schedule', 'Todo', 'Advice'];
   const sec = keys => r ? SECTIONS.filter(([k]) => keys.includes(k) && r[k]).map(([k, l]) => `<h2 class="sec">${l}</h2><div class="box">${linesHtml(r[k])}</div>`).join('') : '';
-  const head = r ? recHead(r, true) + sec(TOP) : emptyHtml('朝のまとめはまだありません。朝に「おはよう」と話しかけると、ここにまとめが入ります。');
-  // v27:ゴチャつくので、ToDo より下(まとめの残り・止まっているもの・AIの仕事)は「そのほか」に畳む(本人「今日の項目が少しゴチャついて見にくい」)
-  const restKeys = SECTIONS.map(x => x[0]).filter(k => !TOP.includes(k));
+  // 朝のまとめの残り(今日やること・未返信の中身・送信待ちの中身・動き・止まっている会話)と見える化は「そのほか」に畳む
+  const advMany = r && String(r.Advice || '').split(/\r?\n/).filter(x => x.trim()).length > 1;
+  const restKeys = SECTIONS.map(x => x[0]).filter(k => k !== 'Schedule' && (k !== 'Advice' || advMany));
   const rest = (r ? sec(restKeys) + (r.PhoneSync ? `<div class="foot">スマホとのそろえ:${esc(r.PhoneSync)}</div>` : '') : '') + Insight.stuckHtml(true) + Insight.aiHtml();
+  const groups = GROUPS.map(([k, l, , o]) => groupHtml(k, l, G[k], o)).join('');
   return `
     ${staleHtml()}
-    ${head}
-    <h2 class="sec">ToDo(未対応) <span class="n">${list.length}</span></h2>
-    <div class="chips" style="margin-top:6px">${FILTERS.map(([k, l, fn]) => `<button class="chip${S.filter === k ? ' on' : ''}" data-filter="${k}">${l}<b>${op.filter(fn).length}</b></button>`).join('')}</div>
-    ${list.length ? `<button class="talkbtn" data-act="talk"><span class="ic">💬</span><span><b>1件ずつ聞いて消し込む</b><small>秘書が「済みましたか？」と順に聞きます(${list.length}件)</small></span><span class="go">›</span></button>` : ''}
-    <div class="list">${list.map(cardHtml).join('') || emptyHtml(S.filter === 'all' ? '未対応はありません' : 'この種類の未対応はありません')}</div>
-    ${done.length ? `<button class="toggle" data-act="showdone">${S.showDone ? '▾' : '▸'} 完了済み(最近の${done.length}件)</button>
-      ${S.showDone ? `<div class="list">${done.map(cardHtml).join('')}</div>` : ''}` : ''}
-    ${rest ? `<button class="toggle" data-act="showmore">${S.showMore ? '▾' : '▸'} そのほか(未返信メール・送信待ち・止まっているもの など)</button>
-      ${S.showMore ? rest : ''}` : ''}
-    <div class="foot">完了・追加したものは、朝の「おはよう」で ToDo.md にそろえます</div>`;
+    <div class="tday"><div class="tleft">
+      ${heroHtml(r, G)}
+      ${dashHtml(r, G)}
+      ${op.length ? `<button class="talkbtn" data-act="talk" data-g="all"><span class="ic">${IC.talk}</span><span><b>1件ずつ聞いて消し込む</b><small>秘書が「済みましたか？」と順に聞きます(${op.length}件)</small></span><span class="go">›</span></button>` : ''}
+    </div><div class="tright">
+      <h2 class="sec">ToDo(未対応) <span class="n">${op.length}</span></h2>
+      ${groups || emptyHtml('未対応はありません。おつかれさまです。', true)}
+      ${done.length ? `<button class="toggle" data-act="showdone">${S.showDone ? '▾' : '▸'} 完了済み(最近の${done.length}件)</button>
+        ${S.showDone ? `<div class="glist">${done.map(t => cardHtml(t, 'one', true)).join('')}</div>` : ''}` : ''}
+      ${rest ? `<button class="toggle" data-act="showmore">${S.showMore ? '▾' : '▸'} そのほか(今日やること・未返信メール・止まっているもの など)</button>
+        ${S.showMore ? rest : ''}` : ''}
+      <div class="foot">完了・追加したものは、朝の「おはよう」で ToDo.md にそろえます</div>
+    </div></div>`;
 }
 
 // ---------- 対話で消し込む(2026-12-01) ----------
 // 今の絞り込みの未対応を1件ずつ大きく出し、秘書が聞く。「済んだ」で完了、「まだ」で次へ。
 const ASK = { 判断: '決めましたか？', 送信待ち: '送りましたか？', 確認: '確かめましたか？', 報告: '報告しましたか？' };
-function startTalk() {
-  const f = FILTERS.find(x => x[0] === S.filter) || FILTERS[0];
-  const ids = sortOpen(open().filter(f[2])).map(t => t.id);
+function startTalk(key) {
+  const sc = talkScope(key);
+  const ids = sc.list.map(t => t.id);
   if (!ids.length) return;
   enterSub();
-  S.talk = { ids, i: 0, label: f[1], log: [] };
+  S.talk = { ids, i: 0, label: sc.label, log: [] };
   render(); scrollTo(0, 0);
 }
 function renderTalk() {
@@ -759,13 +890,13 @@ function docRow(x, showShelf) {
     <div class="lead">${x.day ? fmtDay(x.day) : ''}${x.points ? ' ・ ' + esc(x.points.split(/\r?\n/)[0]) : ''}</div></button>`;
 }
 // 月報はアイコンで並べ、押すとその資料を開く(2026-12-02 v17)
-const ICON_OF = [[/直売/, '🛒'], [/テック/, '🔧'], [/ユニ[ホフ]ーム/, '👔'], [/レントオール/, '🎪'], [/工場/, '🏭'], [/クリーン/, '🧹'], [/奥迫/, '📊']];
+const ICON_OF = [[/直売/, 'cart'], [/テック/, 'wrench'], [/ユニ[ホフ]ーム/, 'shirt'], [/レントオール/, 'tent'], [/工場/, 'factory'], [/クリーン/, 'broom'], [/奥迫/, 'chart']];
 function monIcon(x) {
   const t = x.title || '';
   const name = /^月報/.test(t) ? ((t.match(/[（(]([^）)]+)[）)]/) || [])[1] || '月報').replace(/作成分$/, '') : t.split(/[\s　]/)[0];
   const m = t.match(/(\d{1,2})月/);
   const sub = /年次/.test(t) ? '年次' : m ? `${m[1]}月` : '月報';
-  const g = (ICON_OF.find(([re]) => re.test(t)) || [, '📄'])[1];
+  const g = IC[(ICON_OF.find(([re]) => re.test(t)) || [, 'doc'])[1]];
   return `<button class="ico" data-doc="${esc(x.id)}"><span class="g">${g}</span><span class="t">${esc(name)}</span><span class="s">${esc(sub)}</span></button>`;
 }
 function projCard(p) {
@@ -837,8 +968,8 @@ function renderDocs() {
       <span class="nums"><span>版<b>v${sum.ver}</b></span><span>更新<b>${sum.day ? fmtDay(sum.day) : '–'}</b></span><span>数字<b class="${sumOk(sum.ver) ? '' : 'ng'}">${sumOk(sum.ver) ? '確認済み' : '未確認'}</b></span></span></span>
       <span class="go">開く ›</span></button>`;
   const monHtml = `<h2 class="sec">月報</h2>${sum ? `<div class="sumpair">
-      ${sumCard('all', '📊', '部門長用', '売上・利益・資金を、全社と部門ごとに。前年同月から利益が動いた理由も')}
-      ${sumCard('board', '🏛', '取締役・社長用', '部門長用の中身に、損益の科目の詳細と、取引先・請求書までの中身を加えた版')}</div>`
+      ${sumCard('all', IC.chart, '部門長用', '売上・利益・資金を、全社と部門ごとに。前年同月から利益が動いた理由も')}
+      ${sumCard('board', IC.board, '取締役・社長用', '部門長用の中身に、損益の科目の詳細と、取引先・請求書までの中身を加えた版')}</div>`
     : `<div class="empty" style="padding:16px 0">総まとめが見つかりません(12.AI作成資料 か、その中の「月報」と付くフォルダの下の「月報（売上・損益・資金）」フォルダ)</div>`}`;
   return `
     ${staleHtml()}
@@ -855,7 +986,7 @@ function renderDocs() {
 }
 const docCache = new Map();
 // 資料の入ったフォルダを開くボタン(同じ件のほかのファイルも見られる。v23)。場所が分かってから出す
-const FOLDER_LINK = `<a class="chip folderlink" id="folderLink" hidden target="_blank" rel="noopener">📁 フォルダを開く(同じ件のほかのファイル)</a>`;
+const FOLDER_LINK = `<a class="chip folderlink" id="folderLink" hidden target="_blank" rel="noopener">${IC.folder} フォルダを開く(同じ件のほかのファイル)</a>`;
 const folderUrls = new Map();
 async function fillFolderLink(id, x) {
   const a = $('#folderLink');
@@ -1245,7 +1376,9 @@ async function save() {
   try {
     const id = await Store.add(t);
     S.todos.push({ id, ...t, source: 'スマホで追加', link: '', added: today(), done: false, doneAt: null });
-    closeSheet(); S.filter = 'all'; render(); toast('足しました');
+    const gk = GROUPS.find(([, , fn]) => fn(S.todos[S.todos.length - 1]));
+    if (gk) { S.gOpen[gk[0]] = true; S.gAll[gk[0]] = true; }
+    closeSheet(); render(); toast('足しました');
   } catch (e) {
     $('#fSave').disabled = false;
     if (e instanceof NeedLogin) { closeSheet(); return renderSignin('もう一度サインインしてください'); }
@@ -1295,8 +1428,6 @@ document.addEventListener('click', e => {
     if (dc.dataset.ver) { enterDocFs(); docFsAuto = true; }
     return;
   }
-  const f = e.target.closest('[data-filter]');
-  if (f) { S.filter = f.dataset.filter; render(); return; }
   const k = e.target.closest('[data-kind]');
   if (k) { F.kind = k.dataset.kind; drawKinds(); return; }
   const rec = e.target.closest('[data-rec]');
@@ -1309,6 +1440,9 @@ document.addEventListener('click', e => {
     case 'undo': return setDone(card.dataset.id, false);
     case 'toggle': if (!e.target.closest('a')) card.classList.toggle('open'); return;
     case 'showdone': S.showDone = !S.showDone; return render();
+    case 'gopen': { const g = GROUPS.find(x => x[0] === a.dataset.g); if (g) S.gOpen[g[0]] = !(S.gOpen[g[0]] ?? g[3].open); return render(); }
+    case 'gall': S.gAll[a.dataset.g] = true; return render();
+    case 'sched': S.schedOpen = !S.schedOpen; return render();
     case 'showmore': S.showMore = !S.showMore; return render();
     case 'pastback': return goBack();
     case 'docback': return goBack();
@@ -1317,7 +1451,7 @@ document.addEventListener('click', e => {
     case 'showskips': S.showSkips = !S.showSkips; return render();
     case 'endproj': return setProject(S.docView.p, '終了');
     case 'reopen': return setProject(S.docView.p, '進行中');
-    case 'talk': return startTalk();
+    case 'talk': return startTalk(a.dataset.g);
     case 'talkend': return goBack();
     case 'tdone': return talkAnswer('done');
     case 'tlater': return talkAnswer('later');

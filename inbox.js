@@ -13,9 +13,10 @@
 const INBOX_PLACES = {
   'morimitsu@ohric.jp': [
     // skipRe:すぐ下のフォルダ名がこれに当たるものは新着に出さない(月報は資料タブの「月報」に並ぶので。2026-12-02 v20 本人の依頼)
-    { key: 'ai', label: 'AI作成資料', own: true, base: 'デスクトップ/', root: '99.森光専用（非公開）/12.AI作成資料', prefix: '', skip: ['アプリ/'], skipRe: /月報/,
+    { key: 'ai', label: 'AI作成資料', own: true, base: 'デスクトップ/', root: '99.森光専用（非公開）/12.AI作成資料', prefix: '', skip: ['アプリ/', '90_アプリ/', '_重複(削除候補)/'], skipRe: /月報/,
       // cats:すぐ下のフォルダのうち、分類ではないもの(月報・アプリ・日付つきの単独フォルダ・番号つきの月報の材料)。2026-12-03 v23
-      cats: /^(20\d{6}|\d+[.．])|月報|^アプリ$/ },
+      // 2026-12-14:大科目に番号(01_〜10_、90_アプリ)を付けたので、90_アプリ と _重複(削除候補) も分類から外す
+      cats: /^(20\d{6}|\d+[.．])|月報|^(90_)?アプリ$|^_重複/ },
     { key: 'kyo', label: '共通フォルダ', base: null, root: '01_秘書/森光', prefix: 'オーリックAI_共通/', skip: ['秘書ToDo連携/'] },
   ],
 };
@@ -143,7 +144,7 @@ const Inbox = {
     const log = this.autoLog || [];
     return `<h2 class="sec">新着(自動) <span class="n">${n}</span></h2>
       <div class="ibtns"><button class="chip" data-iact="search">${this.busy ? '探しています…' : this.sorting ? '棚に入れています…' : '↻ 今すぐ探す'}</button><button class="chip" data-iact="browse">＋ 資料を足す</button></div>
-      ${log.length ? `<div class="box autolog"><div class="foot" style="text-align:left;margin:0 0 4px">⚡ 自動で棚に入れました(${log.length}件)</div>${log.map(a => `<div class="lead">${esc(a.title)} → ${esc(a.to)}</div>`).join('')}</div>` : ''}
+      ${log.length ? `<div class="box autolog"><div class="foot" style="text-align:left;margin:0 0 4px">${IC.bolt} 自動で棚に入れました(${log.length}件)</div>${log.map(a => `<div class="lead">${esc(a.title)} → ${esc(a.to)}</div>`).join('')}</div>` : ''}
       ${why ? `<div class="foot" style="text-align:left;margin:4px 0 0">${why}は自動では入れません。開いて選んでください</div>` : ''}
       ${this.err ? `<div class="banner">${esc(this.err)}</div>` : ''}
       <div class="list">${this.items.slice(0, 8).map(x => `<button class="rec doc inew" data-inew="${esc(x.id)}"><div class="d"><span class="tag newtag">新着</span> ${esc(x.title)}</div>
@@ -353,12 +354,12 @@ const Inbox = {
         const fs = d && d.folders ? d.folders.filter(f => !P.cats.test(f.name)) : [];
         return `<h2 class="sec">分類から選ぶ(${esc(P.label)})</h2>
           ${d && d.err ? `<div class="banner">${esc(d.err)}</div>` : !d ? '<div class="foot" style="text-align:left">分類を読み込んでいます…</div>'
-            : `<div class="cats">${fs.map(f => `<button class="chip" data-idir="${esc(k + '/' + f.name)}">📁 ${esc(f.name)}</button>`).join('')}</div>`}`;
+            : `<div class="cats">${fs.map(f => `<button class="chip" data-idir="${esc(k + '/' + f.name)}">${IC.folder} ${esc(f.name)}</button>`).join('')}</div>`}`;
       }).join('');
       return `${back}<div class="hero"><div class="d">資料を足す(HTMLを1つ選ぶ)</div><div class="lead">どこから選びますか</div></div>
         ${cats}
         <h2 class="sec">場所から選ぶ</h2>
-        <div class="list">${this.P.map(P => `<button class="rec doc" data-idir="${esc(P.key + ':' + P.root)}"><div class="d">📁 ${esc(P.label)}</div><div class="lead">${esc(P.prefix + P.root)}</div></button>`).join('')}</div>`;
+        <div class="list">${this.P.map(P => `<button class="rec doc" data-idir="${esc(P.key + ':' + P.root)}"><div class="d">${IC.folder} ${esc(P.label)}</div><div class="lead">${esc(P.prefix + P.root)}</div></button>`).join('')}</div>`;
     }
     const i = b.indexOf(':'); const P = this.place(b.slice(0, i)); let rel = b.slice(i + 1);
     if (!P) return back + emptyHtml('場所が見つかりませんでした');
@@ -369,8 +370,8 @@ const Inbox = {
     return `${back}
       <div class="hero"><div class="d">資料を足す(HTMLを1つ選ぶ)・${esc(P.label)}</div><div class="lead">${esc(rel.slice(P.root.length).replace(/^\//, '') || '(いちばん上)')}</div></div>
       <div class="list" style="margin-top:12px">
-        ${d.folders.map(f => `<button class="rec doc" data-idir="${esc(P.key + ':' + rel + '/' + f.name)}"><div class="d">📁 ${esc(f.name)}</div></button>`).join('')}
-        ${d.files.map(f => `<button class="rec doc" data-ifile="${esc(f.id)}"><div class="d">📄 ${esc(f.name)}</div><div class="lead">${jstDay(new Date(f.lastModifiedDateTime).getTime()).slice(5).replace('-', '/')} に更新</div></button>`).join('')}
+        ${d.folders.map(f => `<button class="rec doc" data-idir="${esc(P.key + ':' + rel + '/' + f.name)}"><div class="d">${IC.folder} ${esc(f.name)}</div></button>`).join('')}
+        ${d.files.map(f => `<button class="rec doc" data-ifile="${esc(f.id)}"><div class="d">${IC.file} ${esc(f.name)}</div><div class="lead">${jstDay(new Date(f.lastModifiedDateTime).getTime()).slice(5).replace('-', '/')} に更新</div></button>`).join('')}
         ${!d.folders.length && !d.files.length ? emptyHtml('このフォルダにはHTMLがありません') : ''}
       </div>`;
   },
