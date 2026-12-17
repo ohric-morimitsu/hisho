@@ -160,6 +160,11 @@ const sumDoc = (path, ver, day, vers) => ({
   driveId: 'me', itemPath: path, place: path.replace(/^デスクトップ\//, ''),
   vers: vers || [], // フォルダにある版(新しい順)。確認済みの前の版へ切り替えるのに使う(v34)
 });
+// 役員用「本社・資金・予想」を画面で使う形にする(id は 'fund' に固定。v36)。月報と同じく画面いっぱいで開く
+const fundDoc = (path, ym, ver, day) => ({
+  id: 'fund', full: true, ver, ym, title: '本社・資金・予想', shelf: '月報', project: '', state: '進行中', day, points: '', think: '',
+  driveId: 'me', itemPath: path, place: path.replace(/^デスクトップ\//, ''),
+});
 
 const Graph = {
   async g(path, opt = {}) {
@@ -247,7 +252,7 @@ const Graph = {
     // アプリで「終了にする/戻す」を押したプロジェクトは、その記録を優先する
     const st = new Map(stateRows.map(x => [x.project, x]));
     docs.forEach(x => { const s = st.get(x.project); if (s && x.shelf === 'プロジェクト') x.state = s.state; });
-    if (sm) docs.push(sm);
+    if (sm) docs.push(...sm);
     return { todos: t.map(normTodo), recs: r.map(normRec), docs, stateRows, okVers };
   },
   // 月報の総まとめ(2026-12-11 v29):12.AI作成資料 の「月報（売上…」フォルダから、月報_総まとめ_vN.html のいちばん大きい N を選ぶ。
@@ -276,7 +281,15 @@ const Graph = {
       vers.push({ v: +m[1], day: jstDay(Date.parse(x.lastModifiedDateTime)) });
       if (+m[1] > bv) { bv = +m[1]; best = x; }
     });
-    return best ? sumDoc(dir + '/' + best.name, bv, jstDay(Date.parse(best.lastModifiedDateTime)), vers.sort((a, b) => b.v - a.v)) : null;
+    const out = best ? [sumDoc(dir + '/' + best.name, bv, jstDay(Date.parse(best.lastModifiedDateTime)), vers.sort((a, b) => b.v - a.v))] : [];
+    // 役員用(v36):同じフォルダの「00_全社…」から、本社・資金・予想_YYYYMM_vN.html の いちばん新しい月の、いちばん大きい N を選ぶ
+    try {
+      const sub = (await kidsOf(dir)).find(k => /^00_全社/.test(k.name));
+      const fl = sub ? (await this.g(`/drives/${own}/root:/${encPath(dir + '/' + sub.name)}:/children?$select=name,file,lastModifiedDateTime&$top=200`)).value || [] : [];
+      const c = fl.map(x => ({ x, m: x.file && x.name.match(/^本社・資金・予想_(\d{6})_v(\d+)\.html$/) })).filter(o => o.m).sort((a, b) => b.m[1] - a.m[1] || b.m[2] - a.m[2])[0];
+      if (c) out.push(fundDoc(dir + '/' + sub.name + '/' + c.x.name, c.m[1], +c.m[2], jstDay(Date.parse(c.x.lastModifiedDateTime))));
+    } catch (e) { if (e instanceof NeedLogin) throw e; } // 役員用が読めない時も、月報はいつもどおり出す
+    return out;
   },
   // 棚のファイル(資料の棚.json)を読む。サインインした人の分が無ければ空
   async shelfFile() {
@@ -348,7 +361,7 @@ const Graph = {
       if (best) {
         // v34:見つけた場所を黙って登録しない。開いた画面で知らせ、本人が「この場所を登録する」を押した時だけ直す(fixPlace)
         best.count = hits.length;
-        best.canFix = /^\d+$/.test(String(d.id)) && !d.itemPath && !d.summary; // リスト「秘書の資料」の行だけ直せる
+        best.canFix = /^\d+$/.test(String(d.id)) && !d.itemPath && !d.summary && !d.full; // リスト「秘書の資料」の行だけ直せる
         d._moved = best;
         return best;
       }
@@ -523,6 +536,7 @@ const Demo = (() => {
     doc(205, '月報', '', '進行中', -20, '月報(見本)', '先月の数字のまとめ', ''),
     doc(206, 'プロジェクト', '展示会の出展', '終了', -40, '展示会 ふり返り', '来場は予定どおり', ''),
     sumDoc('デスクトップ/見本/月報_総まとめ_v9.html', 9, d(0), [{ v: 9, day: d(0) }, { v: 8, day: d(-3) }, { v: 7, day: d(-9) }]),
+    fundDoc('デスクトップ/見本/本社・資金・予想_202610_v3.html', '202610', 3, d(0)),
     doc(209, 'その他', '', '進行中', -5, '見本:置き場所が変わった資料', '元の場所に無い時の知らせを確かめる', ''),
     { ...doc(207, 'アプリ検討', '', '進行中', -2, '見本:研修をスマホで', '教材を章ごとに読み、確認テストに答える', '誰が使うか'), stage: '試作あり', also: ['見本の資料A', '見本の資料B'] },
     { ...doc(208, 'アプリ検討', '', '進行中', -9, '見本:出張の段取り', '経路・宿・予定をまとめる', '既にあるサービスで足りないか'), stage: '案だけ', driveId: '', itemId: '', place: '' },
@@ -538,7 +552,7 @@ const Demo = (() => {
     async content(x) {
       await new Promise(r => setTimeout(r, 200));
       if (x.id === '209' && !fixed.has(x.id)) x._moved = { drive: 'demo', id: 'x', path: 'デスクトップ/見本/新しい場所/置き場所が変わった資料.html', count: 2, canFix: true };
-      return x.summary ? sampleSum.replace("'月報 総まとめ(見本) 幅'", "'月報 総まとめ(見本) v" + x.ver + " 幅'") : sample(x.title);
+      return x.full ? sampleSum.replaceAll('月報 総まとめ', '本社・資金・予想') : x.summary ? sampleSum.replace("'月報 総まとめ(見本) 幅'", "'月報 総まとめ(見本) v" + x.ver + " 幅'") : sample(x.title);
     },
     async setDone(id, done) { const t = todos.find(x => x.id === id); t.done = done; t.doneAt = done ? new Date().toISOString() : null; },
     async add(t) { const id = String(++n); todos.push({ id, ...t, source: 'スマホで追加', link: '', added: today(), done: false, doneAt: null }); return id; },
@@ -919,8 +933,8 @@ function renderDocs() {
   if (v && v.d) {
     const x = S.docs.find(y => y.id === v.d);
     // 総まとめは見出しを小さくして、残りを全部ダッシュボードに使う(v29)
-    if (x && x.summary) return `<div class="sumhead"><button class="back" data-act="docback">‹ ${esc(v.from || '資料')}</button>
-      <span>月報 <b>${v.ver === 'board' ? '取締役・社長用' : '部門長用'}</b> v${v.sv || x.ver}${x.day && !v.sv ? ' ・ ' + fmtDay(x.day) + ' 更新' : ''}</span></div>
+    if (x && (x.summary || x.full)) return `<div class="sumhead"><button class="back" data-act="docback">‹ ${esc(v.from || '資料')}</button>
+      <span>${x.full ? '役員用 <b>本社・資金・予想</b>' : '月報 <b>部長まで</b>'} v${v.sv || x.ver}${x.day && !v.sv ? ' ・ ' + fmtDay(x.day) + ' 更新' : ''}</span></div>
       <div class="viewer" id="viewer"><div class="empty">月報を開いています…</div></div>
       ${FOLDER_LINK}`;
     if (x) return `<button class="back" data-act="docback">‹ ${esc(v.from || '資料')}</button>
@@ -957,19 +971,21 @@ function renderDocs() {
     ${apps.length ? `<div class="list">${apps.map(appCard).join('')}</div>` : emptyHtml('アプリにしたい案はまだありません')}`;
   // 月報は部署ごと(ICON_OF の順)に、同じ部署は月次を先・年次をあと、新しい順
   const dep = x => { const i = ICON_OF.findIndex(([re]) => re.test(x.title || '')); return i < 0 ? 99 : i; };
-  const mon = S.docs.filter(x => x.shelf === '月報' && !x.summary).sort(byDay).slice(0, 30)
+  const mon = S.docs.filter(x => x.shelf === '月報' && !x.summary && !x.full).sort(byDay).slice(0, 30)
     .sort((a, b) => dep(a) - dep(b) || (/年次/.test(a.title) - /年次/.test(b.title)));
   // 月報は総まとめ(いちばん新しい版)を、部門長用と取締役・社長用の2枚にして一番上に(v31)。
   // 前の部署別の月報は、いったん画面に出さない(棚の行は残してある。mon と showoldmon は戻す時のために残す)
   const sum = S.docs.find(x => x.summary);
-  const sumCard = (ver, g, name, lead) => `<button class="rec sumcard${ver === 'board' ? ' board' : ''}" data-doc="${esc(sum.id)}" data-ver="${ver}">
+  const fund = S.docs.find(x => x.full);
+  const sumCard = (x, g, name, lead) => `<button class="rec sumcard${x.full ? ' board' : ''}" data-doc="${esc(x.id)}" data-ver="board">
       <span class="g">${g}</span><span class="b"><span class="d">${name}</span>
       <span class="lead">${lead}</span>
-      <span class="nums"><span>版<b>v${sum.ver}</b></span><span>更新<b>${sum.day ? fmtDay(sum.day) : '–'}</b></span><span>数字<b class="${sumOk(sum.ver) ? '' : 'ng'}">${sumOk(sum.ver) ? '確認済み' : '未確認'}</b></span></span></span>
+      <span class="nums"><span>版<b>v${x.ver}</b></span><span>更新<b>${x.day ? fmtDay(x.day) : '–'}</b></span>${x.full ? '' : `<span>数字<b class="${sumOk(x.ver) ? '' : 'ng'}">${sumOk(x.ver) ? '確認済み' : '未確認'}</b></span>`}</span></span>
       <span class="go">開く ›</span></button>`;
-  const monHtml = `<h2 class="sec">月報</h2>${sum ? `<div class="sumpair">
-      ${sumCard('all', IC.chart, '部門長用', '売上・利益・資金を、全社と部門ごとに。前年同月から利益が動いた理由も')}
-      ${sumCard('board', IC.board, '取締役・社長用', '部門長用の中身に、損益の科目の詳細と、取引先・請求書までの中身を加えた版')}</div>`
+  // v36:月報は部長までが見る前提の1枚。「役員用」と呼ぶのは資金の資料だけ(2026-12-16 森光取締役)
+  const monHtml = `<h2 class="sec">月報</h2>${sum || fund ? `<div class="sumpair">
+      ${sum ? sumCard(sum, IC.chart, '月報(部長まで)', '部門ごとの売上・勤怠・損益と、売上の速報。全社は最後に') : ''}
+      ${fund ? sumCard(fund, IC.board, '役員用:本社・資金・予想', '預金の残高と資金の見通し、今期の予想、本社の費用') : ''}</div>`
     : `<div class="empty" style="padding:16px 0">総まとめが見つかりません(12.AI作成資料 か、その中の「月報」と付くフォルダの下の「月報（売上・損益・資金）」フォルダ)</div>`}`;
   return `
     ${staleHtml()}
@@ -1124,7 +1140,7 @@ async function showDoc(id, obj) {
   const x0 = obj || S.docs.find(y => y.id === id); const box = $('#viewer');
   if (!x0 || !box) return;
   // 月報の総まとめで、前の版(確認済みの版など)を開く時(v34)。S.docView.sv に版の数字
-  let x = x0, key = id;
+  let x = x0, key = x0.summary || x0.full ? id + ':' + x0.itemPath : id; // 版が変わったら読み直す(v36。前は開きっぱなしだと古い中身が出た)
   const sv = x0.summary && S.docView && S.docView.sv;
   if (sv && sv !== x0.ver) { x = { ...x0, ver: sv, itemPath: x0.itemPath.replace(/_v\d+\.html$/, '_v' + sv + '.html') }; key = id + ':v' + sv; }
   fillFolderLink(id, x);
@@ -1149,16 +1165,16 @@ async function showDoc(id, obj) {
     f.srcdoc = html2;
     // 月報の総まとめは画面いっぱいのダッシュボードで、押すと窓(position:fixed)が出る。
     // 枠を資料の高さまで伸ばすと窓が画面の外に出るので、枠は画面の高さに固定し、枠の中でスクロールする(v29)
-    if (x.summary && scripted) {
+    if ((x.summary || x.full) && scripted) {
       // 押したカードの版(部門長用=all / 取締役・社長用=board)で開く。総まとめの中の「版」の切り替え(#ver)を合わせる(v31)
-      const ver = S.docView && S.docView.ver === 'board' ? 'board' : 'all';
+      const ver = 'board'; // v36:版は1つ。v50 までの古い版を開いた時のために、全部見える側に合わせる
       f.srcdoc = html2 + `<script>addEventListener('load',function(){var v=document.getElementById('ver');if(v&&v.value!=='${ver}'){v.value='${ver}';if(v.onchange)v.onchange();}});<\/script>`;
       f.classList.add('full');
       frameCtl = { f, onSize: () => { } }; // 中のリンクを外に開く知らせだけ受ける
       docFsRefit = null;
       // 上の帯:この版の数字を確かめたか(v34)。未確認なら赤で知らせ、確認済みの前の版へ切り替えられる
       const fb = document.createElement('div'); fb.className = 'zoombar sumbar';
-      fb.innerHTML = sumBarHtml(x0, x.ver);
+      fb.innerHTML = x.full ? `<button class="fsbtn">${fsLabel()}</button>` : sumBarHtml(x0, x.ver);
       fb.onclick = ev => {
         const b = ev.target.closest('button'); if (!b) return;
         if (b.classList.contains('fsbtn')) return docFs ? closeDocFs() : enterDocFs();
