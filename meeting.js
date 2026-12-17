@@ -26,6 +26,53 @@ const normMeet = (f, src) => ({
   status: M_STATUS.includes(f.Status) ? f.Status : '未', result: plain(f.Result).trim(),
   follow: f.Follow === '済' ? '済' : '', // 決まったことを実際にやり終えたか(2026-12-01 追加)
 });
+// 議題の資料のリンク(v37):資料の棚に同じ資料があれば、アプリの中で開くボタンにする。
+// Link には資料の場所(例:デスクトップ/99.森光専用（非公開）/12.AI作成資料/…/資料.html)か URL を入れる
+function meetDocOf(link) {
+  const s = String(link || '').trim().replace(/^\/+/, '');
+  if (!s || /^https?:/i.test(s) || !Array.isArray(S.docs)) return null;
+  return S.docs.find(d => d.itemPath && (s === d.itemPath || s === d.place || s === 'デスクトップ/' + d.place || d.itemPath.endsWith('/' + s))) || null;
+}
+function meetLinkHtml(link) {
+  const d = meetDocOf(link);
+  if (d) return `<button class="chip" data-doc="${esc(d.id)}">アプリで開く ›</button> <span style="font-size:12px;color:#595959">${esc(d.title)}</span>`;
+  if (/^https?:/i.test(String(link).trim())) return linkHtml(link);
+  return `${esc(link)}<br><span style="font-size:12px;color:#595959">資料の棚に入っていないため、アプリでは開けません</span>`;
+}
+// 議題の追加待ちファイル(v37):Claude がパソコンで書き(OneDriveで同期)、本人がアプリを開いた時にリスト「会議の議題」へ入れる。
+// Chrome を使わずに議題を出すため。置き場所は資料の棚と同じフォルダ。入れた印はこの端末に覚え、二重に入れない
+const MEET_PENDING = '01_秘書/森光/秘書ToDo連携/会議の議題_追加待ち.json';
+async function meetPushPending(st) {
+  const sh = CFG.shelf[ls.get('me')];
+  if (!sh) return 0;
+  let items = [];
+  try {
+    const j = await Graph.g(`/drives/${sh.drive}/root:/${encPath(sh.base + MEET_PENDING)}`);
+    const r = await fetch(j['@microsoft.graph.downloadUrl'], { cache: 'no-store' });
+    if (!r.ok) return 0;
+    items = (await r.json()).items || [];
+  } catch (e) { if (e instanceof NeedLogin) throw e; return 0; } // ファイルが無い時は何もしない
+  const done = new Set(ls.get('meetPushed') || []);
+  let n = 0;
+  for (const it of items) {
+    const key = it.key || (it.Title + '|' + it.MeetDay);
+    if (!it.Title || !it.MeetDay || done.has(key)) continue;
+    const day = String(it.MeetDay).slice(0, 10);
+    // すでに同じ日に同じ議題があれば入れない(別の端末で入れた時など)
+    if (st.items.some(x => x.day === day && x.title === it.Title)) { done.add(key); continue; }
+    const area = AREAS.includes(it.Area) ? it.Area : 'その他';
+    const src = MEET.sources.find(s => s.areas.includes(area) && st.srcs.includes(s.key));
+    if (!src) continue; // 置き場所が見られない分野は、見られるようになるまで待つ
+    const f = { Title: it.Title, Area: area, MeetDay: day + 'T00:00:00Z', Detail: it.Detail || '', Owner: myName(), Tanto: it.Tanto || myName(), Link: it.Link || '', Status: '未' };
+    try {
+      const id = await MeetGraph.add(src.key, f);
+      st.items.push(normMeet({ ...f, id }, src.key));
+      done.add(key); n++;
+    } catch (e) { if (e instanceof NeedLogin) throw e; }
+  }
+  ls.set('meetPushed', [...done].slice(-300));
+  return n;
+}
 // サインインした人の名前(トークンの name)
 function myName() {
   try {
@@ -113,6 +160,10 @@ const Meet = {
       const d = await this.store().load();
       Object.assign(this.st, d, { loaded: true, err: '' });
       if (!this.st.day) this.st.day = nextMeet();
+      if (!DEMO) { // 追加待ちの議題をリストへ入れる(v37)
+        const n = await meetPushPending(this.st);
+        if (n) toast(`Claudeが用意した議題を${n}件、会議に出しました`);
+      }
     } catch (e) {
       if (e instanceof NeedLogin) return;
       this.st.loaded = true; this.st.err = e.message || '読み込めませんでした';
@@ -141,7 +192,7 @@ const Meet = {
       </div>
       ${open ? `<div class="mbody">
         ${x.detail ? `<div class="note" style="display:block;-webkit-line-clamp:unset">${esc(x.detail)}</div>` : ''}
-        ${x.link ? `<div class="more" style="display:block">資料:${linkHtml(x.link)}</div>` : ''}
+        ${x.link ? `<div class="more" style="display:block">資料:${meetLinkHtml(x.link)}</div>` : ''}
         <div class="mbtns">${['話した', '持ち越し', '未'].map(s => `<button class="chip${x.status === s ? ' on' : ''}" data-mact="st" data-v="${s}">${s === '未' ? 'まだ' : s}</button>`).join('')}</div>
         <div class="field" style="margin:10px 0 0"><label>決まったこと</label><textarea rows="2" data-mres>${esc(x.result)}</textarea></div>
         <button class="btn main msave" data-mact="res">決まったことを保存</button>

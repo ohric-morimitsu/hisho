@@ -1410,7 +1410,7 @@ const inSub = () => !!(S.talk || S.docView || S.pastOpen);
 function enterSub() { history.pushState({ hisho: ++depth }, ''); }
 function popView() {
   if (S.talk) S.talk = null;
-  else if (S.docView) S.docView = S.docView.back || null;
+  else if (S.docView) { const m = S.docView.toMeet; S.docView = S.docView.back || null; if (m) S.tab = 'meet'; } // 会議タブから開いた資料は会議タブへ戻る(v37)
   else if (S.pastOpen) S.pastOpen = null;
   render(); scrollTo(0, 0);
 }
@@ -1439,7 +1439,9 @@ document.addEventListener('click', e => {
   if (pj) { enterSub(); S.docView = { p: pj.dataset.proj }; render(); scrollTo(0, 0); return; }
   const dc = e.target.closest('[data-doc]');
   if (dc) {
-    enterSub(); S.docView = { d: dc.dataset.doc, ver: dc.dataset.ver, back: S.docView, from: S.docView && S.docView.p ? S.docView.p : '資料' }; render(); scrollTo(0, 0);
+    const fromMeet = S.tab === 'meet'; // 会議タブの議題から資料を開いた時(v37)
+    if (fromMeet) S.tab = 'docs';
+    enterSub(); S.docView = { d: dc.dataset.doc, ver: dc.dataset.ver, back: fromMeet ? null : S.docView, toMeet: fromMeet, from: fromMeet ? '会議' : S.docView && S.docView.p ? S.docView.p : '資料' }; render(); scrollTo(0, 0);
     // 月報の総まとめは、開いた時から全画面にする。閉じると資料の一覧まで戻る(v33)
     if (dc.dataset.ver) { enterDocFs(); docFsAuto = true; }
     return;
