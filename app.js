@@ -166,6 +166,16 @@ const fundDoc = (path, ym, ver, day) => ({
   driveId: 'me', itemPath: path, place: path.replace(/^デスクトップ\//, ''),
 });
 
+// 月報の取締役用(v38)。id は 'sumb' に固定。資金の資料と同じく画面いっぱいで開く
+const boardDoc = (path, ver, day) => ({
+  id: 'sumb', full: true, board: true, ver, title: '月報 取締役用', shelf: '月報', project: '', state: '進行中', day, points: '', think: '',
+  driveId: 'me', itemPath: path, place: path.replace(/^デスクトップ\//, ''),
+});
+// 月報の知らせ(v38):月報の道具が書く「月報の知らせ.json」(数字は入っていない)。段階と月、開くファイルの名前だけ
+const newsKey = n => n ? [n['段階'], n['月'], n['作成']].join('|') : '';
+const newsSeen = () => ls.get('mnSeen') === newsKey(S.monNews);
+const newsText = n => n['段階'] === '損益の確定' ? `${n['月']}の損益が確定しました` : `${n['月']}の${n['段階']}が入りました`;
+
 const Graph = {
   async g(path, opt = {}) {
     const at = await Auth.token();
@@ -282,6 +292,20 @@ const Graph = {
       if (+m[1] > bv) { bv = +m[1]; best = x; }
     });
     const out = best ? [sumDoc(dir + '/' + best.name, bv, jstDay(Date.parse(best.lastModifiedDateTime)), vers.sort((a, b) => b.v - a.v))] : [];
+    // 取締役用(v38):月報_総まとめ_部門長と取締役_vN.html のいちばん大きい N
+    let bb = null, bbv = -1;
+    fs.forEach(x => { const m = x.file && x.name.match(/^月報_総まとめ_部門長と取締役_v(\d+)\.html$/); if (m && +m[1] > bbv) { bbv = +m[1]; bb = x; } });
+    if (bb) out.push(boardDoc(dir + '/' + bb.name, bbv, jstDay(Date.parse(bb.lastModifiedDateTime))));
+    // 月報の知らせ(v38)。読めない時は出さない
+    S.monNews = null;
+    try {
+      const nf = fs.find(x => x.file && x.name === '月報の知らせ.json');
+      if (nf) {
+        const j = await this.g(`/drives/${own}/root:/${encPath(dir + '/' + nf.name)}`);
+        const r = await fetch(j['@microsoft.graph.downloadUrl'], { cache: 'no-store' });
+        if (r.ok) S.monNews = await r.json();
+      }
+    } catch (e) { if (e instanceof NeedLogin) throw e; }
     // 役員用(v36):同じフォルダの「00_全社…」から、本社・資金・予想_YYYYMM_vN.html の いちばん新しい月の、いちばん大きい N を選ぶ
     try {
       const sub = (await kidsOf(dir)).find(k => /^00_全社/.test(k.name));
@@ -537,6 +561,7 @@ const Demo = (() => {
     doc(206, 'プロジェクト', '展示会の出展', '終了', -40, '展示会 ふり返り', '来場は予定どおり', ''),
     sumDoc('デスクトップ/見本/月報_総まとめ_v9.html', 9, d(0), [{ v: 9, day: d(0) }, { v: 8, day: d(-3) }, { v: 7, day: d(-9) }]),
     fundDoc('デスクトップ/見本/本社・資金・予想_202610_v3.html', '202610', 3, d(0)),
+    boardDoc('デスクトップ/見本/月報_総まとめ_部門長と取締役_v4.html', 4, d(0)),
     doc(209, 'その他', '', '進行中', -5, '見本:置き場所が変わった資料', '元の場所に無い時の知らせを確かめる', ''),
     { ...doc(207, 'アプリ検討', '', '進行中', -2, '見本:研修をスマホで', '教材を章ごとに読み、確認テストに答える', '誰が使うか'), stage: '試作あり', also: ['見本の資料A', '見本の資料B'] },
     { ...doc(208, 'アプリ検討', '', '進行中', -9, '見本:出張の段取り', '経路・宿・予定をまとめる', '既にあるサービスで足りないか'), stage: '案だけ', driveId: '', itemId: '', place: '' },
@@ -545,14 +570,14 @@ const Demo = (() => {
   // 総まとめの見本:スクリプトで描き、押すと画面いっぱいの窓(position:fixed)が出る形
   const sampleSum = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>月報 総まとめ(見本)</title><style>body{font-family:sans-serif;margin:0;padding:12px;background:#f6f5f2}.c{background:#fff;border-radius:12px;padding:14px;margin:10px 0;height:180px}#m{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5)}#m div{background:#fff;margin:10vh 16px;padding:20px;border-radius:12px}</style><h1 id="h"></h1><div id="cs"></div><div id="m"><div>くわしい中身(見本)<br><button onclick="m.style.display='none'">閉じる</button></div></div><script>h.textContent='月報 総まとめ(見本) 幅'+innerWidth;for(let i=1;i<=8;i++){const c=document.createElement('div');c.className='c';c.innerHTML='カード'+i+' <button>くわしく</button>';c.querySelector('button').onclick=()=>m.style.display='block';cs.appendChild(c);}<\/script>`;
   return {
-    async load() { await new Promise(r => setTimeout(r, 250)); return { todos: todos.map(x => ({ ...x })), recs, docs: docs.map(x => ({ ...x })), okVers: oks.map(x => ({ ...x })) }; },
+    async load() { await new Promise(r => setTimeout(r, 250)); S.monNews = { '段階': '売上の速報', '月': '11月', '確定月': '10月', '作成': today() + 'T08:51' }; return { todos: todos.map(x => ({ ...x })), recs, docs: docs.map(x => ({ ...x })), okVers: oks.map(x => ({ ...x })) }; },
     async markOk(ver) { oks.push({ v: ver, day: today(), id: 'ok' + ver }); return 'ok' + ver; },
     async fixPlace(x) { fixed.add(x.id); x._moved = null; },
     async setProjectState(list, state) { list.forEach(x => { const o = docs.find(y => y.id === x.id); if (o) o.state = state; }); },
     async content(x) {
       await new Promise(r => setTimeout(r, 200));
       if (x.id === '209' && !fixed.has(x.id)) x._moved = { drive: 'demo', id: 'x', path: 'デスクトップ/見本/新しい場所/置き場所が変わった資料.html', count: 2, canFix: true };
-      return x.full ? sampleSum.replaceAll('月報 総まとめ', '本社・資金・予想') : x.summary ? sampleSum.replace("'月報 総まとめ(見本) 幅'", "'月報 総まとめ(見本) v" + x.ver + " 幅'") : sample(x.title);
+      return x.board ? sampleSum.replaceAll('月報 総まとめ', '月報 取締役用') : x.full ? sampleSum.replaceAll('月報 総まとめ', '本社・資金・予想') : x.summary ? sampleSum.replace("'月報 総まとめ(見本) 幅'", "'月報 総まとめ(見本) v" + x.ver + " 幅'") : sample(x.title);
     },
     async setDone(id, done) { const t = todos.find(x => x.id === id); t.done = done; t.doneAt = done ? new Date().toISOString() : null; },
     async add(t) { const id = String(++n); todos.push({ id, ...t, source: 'スマホで追加', link: '', added: today(), done: false, doneAt: null }); return id; },
@@ -700,6 +725,19 @@ function dashHtml(r, G) {
   </div>`;
 }
 
+// 月報の知らせと開くボタン(v38)。新しい知らせは赤い点と「新」。どちらかの月報を開くと既読になる
+function monNewsHtml() {
+  const n = S.monNews, sum = S.docs.find(x => x.summary), brd = S.docs.find(x => x.id === 'sumb');
+  if (!sum && !brd) return '';
+  const nw = n && !newsSeen();
+  const when = n && n['作成'] ? fmtDay(String(n['作成']).slice(0, 10)) + ' ' + String(n['作成']).slice(11, 16) : '';
+  return `<section class="mnews${nw ? ' new' : ''}">
+    <div class="mn-h">${nw ? '<em>新</em>' : ''}<b>月報</b> ${n ? esc(newsText(n)) : '最新の版を開けます'}</div>
+    ${n ? `<small>損益は${esc(n['確定月'])}まで確定${n['段階'] === '損益の確定' ? '' : ` ・ ${esc(n['月'])}は${n['段階'] === '勤怠' ? '売上の速報と勤怠' : '売上の速報'}`}${when ? ' ・ ' + esc(when) + ' 作成' : ''}</small>` : ''}
+    <div class="mn-b">${sum ? `<button data-doc="sum" data-ver="board">部長クラス向け v${sum.ver} ›</button>` : ''}${brd ? `<button data-doc="sumb" data-ver="board">取締役用 v${brd.ver} ›</button>` : ''}</div>
+  </section>`;
+}
+
 // 1つのまとまり(v35)
 function groupHtml(key, label, items, o) {
   if (!items.length) return '';
@@ -740,6 +778,7 @@ function renderTodo() {
     <div class="tday"><div class="tleft">
       ${heroHtml(r, G)}
       ${dashHtml(r, G)}
+      ${monNewsHtml()}
       ${op.length ? `<button class="talkbtn" data-act="talk" data-g="all"><span class="ic">${IC.talk}</span><span><b>1件ずつ聞いて消し込む</b><small>秘書が「済みましたか？」と順に聞きます(${op.length}件)</small></span><span class="go">›</span></button>` : ''}
     </div><div class="tright">
       <h2 class="sec">ToDo(未対応) <span class="n">${op.length}</span></h2>
@@ -934,7 +973,7 @@ function renderDocs() {
     const x = S.docs.find(y => y.id === v.d);
     // 総まとめは見出しを小さくして、残りを全部ダッシュボードに使う(v29)
     if (x && (x.summary || x.full)) return `<div class="sumhead"><button class="back" data-act="docback">‹ ${esc(v.from || '資料')}</button>
-      <span>${x.full ? '役員用 <b>本社・資金・予想</b>' : '月報 <b>部長まで</b>'} v${v.sv || x.ver}${x.day && !v.sv ? ' ・ ' + fmtDay(x.day) + ' 更新' : ''}</span></div>
+      <span>${x.board ? '月報 <b>取締役用</b>' : x.full ? '役員用 <b>本社・資金・予想</b>' : '月報 <b>部長クラス向け</b>'} v${v.sv || x.ver}${x.day && !v.sv ? ' ・ ' + fmtDay(x.day) + ' 更新' : ''}</span></div>
       <div class="viewer" id="viewer"><div class="empty">月報を開いています…</div></div>
       ${FOLDER_LINK}`;
     if (x) return `<button class="back" data-act="docback">‹ ${esc(v.from || '資料')}</button>
@@ -976,7 +1015,8 @@ function renderDocs() {
   // 月報は総まとめ(いちばん新しい版)を、部門長用と取締役・社長用の2枚にして一番上に(v31)。
   // 前の部署別の月報は、いったん画面に出さない(棚の行は残してある。mon と showoldmon は戻す時のために残す)
   const sum = S.docs.find(x => x.summary);
-  const fund = S.docs.find(x => x.full);
+  const fund = S.docs.find(x => x.id === 'fund');
+  const brd = S.docs.find(x => x.id === 'sumb');
   const sumCard = (x, g, name, lead) => `<button class="rec sumcard${x.full ? ' board' : ''}" data-doc="${esc(x.id)}" data-ver="board">
       <span class="g">${g}</span><span class="b"><span class="d">${name}</span>
       <span class="lead">${lead}</span>
@@ -984,7 +1024,8 @@ function renderDocs() {
       <span class="go">開く ›</span></button>`;
   // v36:月報は部長までが見る前提の1枚。「役員用」と呼ぶのは資金の資料だけ(2026-12-16 森光取締役)
   const monHtml = `<h2 class="sec">月報</h2>${sum || fund ? `<div class="sumpair">
-      ${sum ? sumCard(sum, IC.chart, '月報(部長まで)', '部門ごとの売上・勤怠・損益と、売上の速報。全社は最後に') : ''}
+      ${sum ? sumCard(sum, IC.chart, '月報(部長クラス向け)', '部門ごとの売上・勤怠・損益(営業利益まで)と、売上の速報') : ''}
+      ${brd ? sumCard(brd, IC.board, '月報(取締役用)', '本社・税引前利益まで・損益科目詳細・資金') : ''}
       ${fund ? sumCard(fund, IC.board, '役員用:本社・資金・予想', '預金の残高と資金の見通し、今期の予想、本社の費用') : ''}</div>`
     : `<div class="empty" style="padding:16px 0">総まとめが見つかりません(12.AI作成資料 か、その中の「月報」と付くフォルダの下の「月報（売上・損益・資金）」フォルダ)</div>`}`;
   return `
@@ -1441,6 +1482,8 @@ document.addEventListener('click', e => {
   if (dc) {
     const fromMeet = S.tab === 'meet'; // 会議タブの議題から資料を開いた時(v37)
     if (fromMeet) S.tab = 'docs';
+    if (dc.closest('.mnews')) S.tab = 'docs'; // 「今日」タブの月報の知らせから開いた時(v38)。閉じると資料タブに戻る
+    if (/^sumb?$/.test(dc.dataset.doc) && S.monNews) ls.set('mnSeen', newsKey(S.monNews)); // 月報を開いたら知らせは既読(v38)
     enterSub(); S.docView = { d: dc.dataset.doc, ver: dc.dataset.ver, back: fromMeet ? null : S.docView, toMeet: fromMeet, from: fromMeet ? '会議' : S.docView && S.docView.p ? S.docView.p : '資料' }; render(); scrollTo(0, 0);
     // 月報の総まとめは、開いた時から全画面にする。閉じると資料の一覧まで戻る(v33)
     if (dc.dataset.ver) { enterDocFs(); docFsAuto = true; }

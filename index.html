@@ -405,6 +405,15 @@ body.docfs .docframe.full{height:100%;min-height:0}
 .dt small{display:block;font-size:12px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dt.alert b{color:var(--red)}
 .talkbtn{margin-top:12px}
+/* 月報の知らせと開くボタン(v38) */
+.mnews{background:#fff;border:1px solid #e4e1dc;border-radius:var(--r);padding:12px 14px;margin-top:12px}
+.mnews.new{border-color:#c40e24;box-shadow:0 0 0 1px #c40e24 inset}
+.mnews .mn-h{font-size:14.5px;line-height:1.5}.mnews .mn-h b{margin-right:4px}
+.mnews .mn-h em{font-style:normal;display:inline-block;background:#c40e24;color:#fff;font-size:11px;font-weight:bold;border-radius:4px;padding:0 6px;margin-right:6px;vertical-align:1px}
+.mnews small{display:block;color:#595959;font-size:12px;margin-top:2px}
+.mnews .mn-b{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.mnews .mn-b button{flex:1 1 140px;border:1.5px solid #222;border-radius:999px;background:#fff;color:#222;font-size:13px;font-weight:bold;padding:8px 10px}
+.mnews.new .mn-b button{border-color:#c40e24;color:#c40e24}
 /* 種類ごとのまとまり */
 .grp{margin-bottom:12px}
 .gh{width:100%;display:flex;align-items:center;gap:8px;text-align:left;padding:8px 4px}
@@ -492,9 +501,9 @@ body.docfs .docframe.full{height:100%;min-height:0}
 
 <div class="toast" id="toast"><span id="toastMsg"></span><button id="toastAct" hidden>戻す</button></div>
 
-<script src="insight.js?v=37"></script>
-<script src="inbox.js?v=37"></script>
-<script src="meeting.js?v=37"></script>
-<script src="app.js?v=37"></script>
+<script src="insight.js?v=38"></script>
+<script src="inbox.js?v=38"></script>
+<script src="meeting.js?v=38"></script>
+<script src="app.js?v=38"></script>
 </body>
 </html>
