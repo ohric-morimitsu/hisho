@@ -294,14 +294,14 @@ const Graph = {
     const out = best ? [sumDoc(dir + '/' + best.name, bv, jstDay(Date.parse(best.lastModifiedDateTime)), vers.sort((a, b) => b.v - a.v))] : [];
     // 取締役用(v38):月報_総まとめ_部門長と取締役_vN.html のいちばん大きい N
     // v39(2026-12-23):取締役用は となりの「20_経営月報_役員用」に移った。そこも探し、大きい N を選ぶ(旧の場所に残っていても新しい方)
-    let bb = null, bbv = -1, bdir = dir;
+    let bb = null, bbv = -1, bdir = dir, yd = null;
     const pickB = (list, d) => list.forEach(x => { const m = x.file && x.name.match(/^月報_総まとめ_部門長と取締役_v(\d+)\.html$/); if (m && +m[1] > bbv) { bbv = +m[1]; bb = x; bdir = d; } });
     pickB(fs, dir);
     try {
       const parent = dir.slice(0, dir.lastIndexOf('/'));
       const yk = (await kidsOf(parent)).find(k => /役員用/.test(k.name));
       if (yk) {
-        const yd = parent + '/' + yk.name;
+        yd = parent + '/' + yk.name;
         pickB((await this.g(`/drives/${own}/root:/${encPath(yd)}:/children?$select=name,file,lastModifiedDateTime&$top=200`)).value || [], yd);
       }
     } catch (e) { if (e instanceof NeedLogin) throw e; }
@@ -317,11 +317,17 @@ const Graph = {
       }
     } catch (e) { if (e instanceof NeedLogin) throw e; }
     // 役員用(v36):同じフォルダの「00_全社…」から、本社・資金・予想_YYYYMM_vN.html の いちばん新しい月の、いちばん大きい N を選ぶ
+    // v40(2026-12-23):「00_全社…」は 20_経営月報_役員用 の中に移った。役員用 → 月報のフォルダ の順に探す
     try {
-      const sub = (await kidsOf(dir)).find(k => /^00_全社/.test(k.name));
-      const fl = sub ? (await this.g(`/drives/${own}/root:/${encPath(dir + '/' + sub.name)}:/children?$select=name,file,lastModifiedDateTime&$top=200`)).value || [] : [];
-      const c = fl.map(x => ({ x, m: x.file && x.name.match(/^本社・資金・予想_(\d{6})_v(\d+)\.html$/) })).filter(o => o.m).sort((a, b) => b.m[1] - a.m[1] || b.m[2] - a.m[2])[0];
-      if (c) out.push(fundDoc(dir + '/' + sub.name + '/' + c.x.name, c.m[1], +c.m[2], jstDay(Date.parse(c.x.lastModifiedDateTime))));
+      let c = null, cd = null;
+      for (const base of [yd, dir].filter(Boolean)) {
+        const sub = (await kidsOf(base)).find(k => /^00_全社/.test(k.name));
+        if (!sub) continue;
+        const fl = (await this.g(`/drives/${own}/root:/${encPath(base + '/' + sub.name)}:/children?$select=name,file,lastModifiedDateTime&$top=200`)).value || [];
+        c = fl.map(x => ({ x, m: x.file && x.name.match(/^本社・資金・予想_(\d{6})_v(\d+)\.html$/) })).filter(o => o.m).sort((a, b) => b.m[1] - a.m[1] || b.m[2] - a.m[2])[0];
+        if (c) { cd = base + '/' + sub.name; break; }
+      }
+      if (c) out.push(fundDoc(cd + '/' + c.x.name, c.m[1], +c.m[2], jstDay(Date.parse(c.x.lastModifiedDateTime))));
     } catch (e) { if (e instanceof NeedLogin) throw e; } // 役員用が読めない時も、月報はいつもどおり出す
     return out;
   },
