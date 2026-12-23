@@ -293,9 +293,19 @@ const Graph = {
     });
     const out = best ? [sumDoc(dir + '/' + best.name, bv, jstDay(Date.parse(best.lastModifiedDateTime)), vers.sort((a, b) => b.v - a.v))] : [];
     // 取締役用(v38):月報_総まとめ_部門長と取締役_vN.html のいちばん大きい N
-    let bb = null, bbv = -1;
-    fs.forEach(x => { const m = x.file && x.name.match(/^月報_総まとめ_部門長と取締役_v(\d+)\.html$/); if (m && +m[1] > bbv) { bbv = +m[1]; bb = x; } });
-    if (bb) out.push(boardDoc(dir + '/' + bb.name, bbv, jstDay(Date.parse(bb.lastModifiedDateTime))));
+    // v39(2026-12-23):取締役用は となりの「20_経営月報_役員用」に移った。そこも探し、大きい N を選ぶ(旧の場所に残っていても新しい方)
+    let bb = null, bbv = -1, bdir = dir;
+    const pickB = (list, d) => list.forEach(x => { const m = x.file && x.name.match(/^月報_総まとめ_部門長と取締役_v(\d+)\.html$/); if (m && +m[1] > bbv) { bbv = +m[1]; bb = x; bdir = d; } });
+    pickB(fs, dir);
+    try {
+      const parent = dir.slice(0, dir.lastIndexOf('/'));
+      const yk = (await kidsOf(parent)).find(k => /役員用/.test(k.name));
+      if (yk) {
+        const yd = parent + '/' + yk.name;
+        pickB((await this.g(`/drives/${own}/root:/${encPath(yd)}:/children?$select=name,file,lastModifiedDateTime&$top=200`)).value || [], yd);
+      }
+    } catch (e) { if (e instanceof NeedLogin) throw e; }
+    if (bb) out.push(boardDoc(bdir + '/' + bb.name, bbv, jstDay(Date.parse(bb.lastModifiedDateTime))));
     // 月報の知らせ(v38)。読めない時は出さない
     S.monNews = null;
     try {
